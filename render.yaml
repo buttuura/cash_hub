@@ -3,7 +3,7 @@ services:
     name: class-one-api
     runtime: python
     buildCommand: |
-      cd frontend && yarn install && yarn build &&
+      cd frontend && yarn install && REACT_APP_BACKEND_URL=https://cash-hub.onrender.com yarn build &&
       mkdir -p ../backend/static &&
       cp -r build/* ../backend/static/ &&
       cd ../backend && pip install -r requirements.txt

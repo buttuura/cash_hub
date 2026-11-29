@@ -431,7 +431,12 @@ const Dashboard = () => {
       if (Array.isArray(cached.loans)) setLoans(cached.loans);
       if (Array.isArray(cached.withdrawals)) setWithdrawals(cached.withdrawals);
       if (Array.isArray(cached.members)) setMembers(cached.members);
-      if (Array.isArray(cached.orders)) setOrders(cached.orders);
+      if (Array.isArray(cached.orders)) {
+        setOrders(cached.orders.filter((order) => (
+          String(order.buyerId || order.buyer_id || order.created_by || '') === String(user.id)
+          || String(order.seller_id || '') === String(user.id)
+        )));
+      }
       if (Array.isArray(cached.quickLoans)) setQuickLoans(cached.quickLoans);
       if (Array.isArray(cached.userQuickLoans)) setUserQuickLoans(cached.userQuickLoans);
     } catch (cacheError) {
@@ -619,14 +624,15 @@ const Dashboard = () => {
     }
   };
 
-  const sellerOrders = isAdmin
-    ? orders
-    : user?.name
-      ? orders.filter((order) => (
-        String(order.seller_id || '') === String(user.id || '')
-        || (order.sellerName || '').trim().toLowerCase() === (user.name || '').trim().toLowerCase()
-      ))
-      : orders;
+  const sellerOrders = user?.id
+    ? orders.filter((order) => (
+      String(order.seller_id || '') === String(user.id)
+      || (
+        !order.seller_id
+        && (order.sellerName || '').trim().toLowerCase() === (user.name || '').trim().toLowerCase()
+      )
+    ))
+    : [];
   const buyerOrders = orders.filter((order) =>
     String(order.buyerId || order.buyer_id || order.created_by || '') === String(user?.id || '')
   );

@@ -105,6 +105,7 @@ def test_create_order_uses_the_product_seller_account(server_module, monkeypatch
         "seller_id": str(seller_id),
         "sellerName": "Stale product display name",
         "title": "Widget",
+        "status": "approved",
     }])
     users = FakeCollection([{"_id": seller_id, "name": "Actual seller"}])
     orders = FakeCollection()
@@ -152,7 +153,26 @@ def test_create_order_uses_the_product_seller_account(server_module, monkeypatch
     assert buyer_pushes[0][1]["title"] == "Order placed"
 
 
-def test_get_orders_scopes_members_by_seller_id_and_preserves_admin_access(server_module):
+def test_create_order_rejects_a_product_pending_approval(server_module):
+    product_id = ObjectId("707f1f77bcf86cd799439013")
+    server_module.db = SimpleNamespace(
+        products=FakeCollection([{
+            "_id": product_id,
+            "seller_id": str(ObjectId("507f1f77bcf86cd799439011")),
+            "status": "pending",
+        }]),
+    )
+
+    with pytest.raises(server_module.HTTPException) as error:
+        asyncio.run(server_module.create_order(
+            server_module.OrderCreate(productId=str(product_id)),
+            None,
+        ))
+
+    assert error.value.status_code == 400
+
+
+def test_get_orders_scopes_accounts_and_reserves_all_orders_for_service(server_module):
     seller_a = ObjectId("507f1f77bcf86cd799439011")
     seller_b = ObjectId("607f1f77bcf86cd799439012")
     user_a = {"id": str(seller_a), "name": "Member", "role": "member"}
@@ -169,7 +189,7 @@ def test_get_orders_scopes_members_by_seller_id_and_preserves_admin_access(serve
         ]),
     )
 
-    member_orders = asyncio.run(server_module.get_orders(user_a))
+    member_orders = asyncio.run(server_module.get_orders(user=user_a))
     assert len(member_orders) == 2
     assert {order.get("seller_id") for order in member_orders} == {
         str(seller_a),
@@ -180,18 +200,34 @@ def test_get_orders_scopes_members_by_seller_id_and_preserves_admin_access(serve
         for order in member_orders
     )
 
-    server_module.db.orders = FakeCollection([
+    all_orders = [
         {"_id": ObjectId(), "seller_id": str(seller_a), "sellerName": "Member"},
         {"_id": ObjectId(), "seller_id": str(seller_b), "sellerName": "Member"},
         {"_id": ObjectId(), "seller_id": str(seller_b), "buyerId": str(seller_a)},
         {"_id": ObjectId(), "sellerName": "Member"},
-    ])
-    admin_orders = asyncio.run(server_module.get_orders({
-        "id": "admin-id",
-        "name": "Administrator",
+    ]
+    server_module.db.orders = FakeCollection([dict(order) for order in all_orders])
+    admin = {
+        "id": str(seller_a),
+        "name": "Member",
         "role": "admin",
-    }))
-    assert len(admin_orders) == 4
+    }
+
+    admin_dashboard_orders = asyncio.run(server_module.get_orders(user=admin))
+    assert len(admin_dashboard_orders) == 2
+    assert all(
+        order.get("seller_id") == str(seller_a)
+        or order.get("buyerId") == str(seller_a)
+        for order in admin_dashboard_orders
+    )
+
+    server_module.db.orders = FakeCollection([dict(order) for order in all_orders])
+    service_orders = asyncio.run(server_module.get_orders(scope="service", user=admin))
+    assert len(service_orders) == 4
+
+    with pytest.raises(server_module.HTTPException) as error:
+        asyncio.run(server_module.get_orders(scope="service", user=user_a))
+    assert error.value.status_code == 403
 
 
 def test_buyer_can_delete_delivered_order(server_module):

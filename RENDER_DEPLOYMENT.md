@@ -79,7 +79,7 @@ This app consists of:
 
 | Variable | Value |
 |----------|-------|
-| `REACT_APP_BACKEND_URL` | `https://class-one-api.onrender.com` (your backend URL) |
+| `REACT_APP_BACKEND_URL` | `https://cash-hub.onrender.com` (active backend URL for web and native builds) |
 
 ---
 

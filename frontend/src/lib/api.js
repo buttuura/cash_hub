@@ -8,6 +8,19 @@ const LOOPBACK_URL = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\
 
 const isLoopback = (url) => LOOPBACK_URL.test(url);
 
-export const API_URL = Capacitor.isNativePlatform()
-  ? (ENV_API_URL && !isLoopback(ENV_API_URL) ? ENV_API_URL : NATIVE_API_URL)
-  : (ENV_API_URL || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8000'));
+export function resolveApiUrl({ isNative, envApiUrl, nodeEnv }) {
+  const configuredUrl = (envApiUrl || '').trim().replace(/\/+$/, '');
+  if (configuredUrl && !(isNative && isLoopback(configuredUrl))) {
+    return configuredUrl;
+  }
+
+  return isNative || nodeEnv === 'production'
+    ? NATIVE_API_URL
+    : 'http://localhost:8000';
+}
+
+export const API_URL = resolveApiUrl({
+  isNative: Capacitor.isNativePlatform(),
+  envApiUrl: ENV_API_URL,
+  nodeEnv: process.env.NODE_ENV,
+});

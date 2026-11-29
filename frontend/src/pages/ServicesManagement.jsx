@@ -69,7 +69,7 @@ const ServicesManagement = () => {
   const fetchOrders = useCallback(async () => {
     setDataLoading(true);
     try {
-      const res = await axios.get(`${API_URL}/api/orders`, { headers: getAuthHeaders() });
+      const res = await axios.get(`${API_URL}/api/orders?scope=service`, { headers: getAuthHeaders() });
       setOrders(res.data);
     } catch (err) {
       console.error('Failed to load orders:', err);
@@ -108,7 +108,7 @@ const ServicesManagement = () => {
   const fetchAllProducts = useCallback(async () => {
     setDataLoading(true);
     try {
-      const res = await axios.get(`${API_URL}/api/products`, { headers: getAuthHeaders() });
+      const res = await axios.get(`${API_URL}/api/products?scope=service`, { headers: getAuthHeaders() });
       setAllProducts(res.data);
     } catch (err) {
       console.error('Failed to load products:', err);
@@ -259,6 +259,21 @@ useEffect(() => {
     } catch (err) {
       console.error('Failed to update product:', err);
       toast.error(err.response?.data?.detail || 'Failed to update product');
+    }
+  };
+
+  const handleReviewProduct = async (product, status) => {
+    try {
+      const response = await axios.patch(`${API_URL}/api/products/${product.id}`, {
+        status,
+      }, { headers: getAuthHeaders() });
+      setAllProducts((prev) => prev.map((item) => (
+        item.id === product.id ? { ...item, ...response.data } : item
+      )));
+      toast.success(`Product ${status}.`);
+    } catch (err) {
+      console.error('Failed to review product:', err);
+      toast.error(err.response?.data?.detail || 'Failed to review product');
     }
   };
 
@@ -889,7 +904,8 @@ useEffect(() => {
                           <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Category</th>
                           <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Price</th>
                           <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Seller</th>
-                          <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Status</th>
+                          <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Approval</th>
+                          <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Availability</th>
                           <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Listed</th>
                           <th className="text-left py-3 px-3 text-xs font-semibold text-[#5C665D] whitespace-nowrap">Actions</th>
                         </tr>
@@ -931,6 +947,17 @@ useEffect(() => {
                               {product.seller_name || product.sellerName || 'Unknown'}
                             </td>
                             <td className="py-3 px-3 whitespace-nowrap">
+                              <Badge className={
+                                product.status === 'approved'
+                                  ? 'bg-[#347242]/20 text-[#347242] border-[#347242]/30'
+                                  : product.status === 'rejected'
+                                    ? 'bg-[#D05A49]/20 text-[#D05A49] border-[#D05A49]/30'
+                                    : 'bg-[#E8B25C]/20 text-[#8A5A00] border-[#E8B25C]/30'
+                              }>
+                                {product.status || 'pending'}
+                              </Badge>
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap">
                               <Badge
                                 className={
                                   product.sold_out
@@ -946,6 +973,25 @@ useEffect(() => {
                             </td>
                             <td className="py-3 px-3">
                               <div className="flex gap-1 flex-wrap">
+                                {(!product.status || product.status === 'pending') && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      className="bg-[#2C5530] text-white text-[10px] h-7 px-2"
+                                      onClick={() => handleReviewProduct(product, 'approved')}
+                                    >
+                                      Approve
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="border-[#D05A49] text-[#D05A49] text-[10px] h-7 px-2"
+                                      onClick={() => handleReviewProduct(product, 'rejected')}
+                                    >
+                                      Reject
+                                    </Button>
+                                  </>
+                                )}
                                 <Button
                                   size="sm"
                                   variant="outline"

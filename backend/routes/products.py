@@ -96,6 +96,7 @@ async def create_product(
         "sellerName": user.get("name", user.get("full_name", "Member")),
         "seller_name": user.get("name", user.get("full_name", "Member")),
         "seller_verified": user.get("is_verified") is True,
+        "status": "pending",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -112,11 +113,23 @@ async def create_product(
 
 
 @api_router.get("/products")
-async def list_products(user: Optional[dict] = Depends(get_current_user_optional)):
-    query = {}
+async def list_products(
+    scope: Optional[str] = None,
+    user: Optional[dict] = Depends(get_current_user_optional),
+):
+    if scope not in [None, "service"]:
+        raise HTTPException(status_code=400, detail="Scope must be 'service'")
+
     is_admin = user and user.get("role") in ["admin", "super_admin", "treasurer"]
-    if not is_admin:
-        query = {"$or": [{"sold_out": {"$exists": False}}, {"sold_out": False}]}
+    if scope == "service":
+        if not is_admin:
+            raise HTTPException(status_code=403, detail="Only administrators can view all products")
+        query = {}
+    else:
+        query = {
+            "status": "approved",
+            "$or": [{"sold_out": {"$exists": False}}, {"sold_out": False}],
+        }
     products = await db.products.find(query).sort("created_at", -1).to_list(200)
     await add_seller_verification(products)
     for product in products:
@@ -136,13 +149,21 @@ async def list_my_products(user: dict = Depends(get_current_user)):
 
 
 @api_router.get("/products/{product_id}")
-async def get_product(product_id: str):
+async def get_product(
+    product_id: str,
+    user: Optional[dict] = Depends(get_current_user_optional),
+):
     from bson import ObjectId
     if not ObjectId.is_valid(product_id):
         return {}
     product = await db.products.find_one({"_id": ObjectId(product_id)})
     if not product:
         return {}
+    if product.get("status") != "approved":
+        is_admin = user and user.get("role") in ["admin", "super_admin", "treasurer"]
+        is_owner = user and product.get("seller_id") == user.get("id")
+        if not is_admin and not is_owner:
+            return {}
     await add_seller_verification([product])
     product["id"] = str(product["_id"])
     product.pop("_id", None)
@@ -229,6 +250,16 @@ async def update_product(product_id: str, payload: dict = Body(...), user: dict 
         "image_urls", "location", "location_url", "latitude", "longitude",
     }
     update_fields = {k: v for k, v in (payload or {}).items() if k in allowed_fields}
+    if "status" in (payload or {}):
+        requested_status = payload["status"]
+        if is_admin and requested_status in {"approved", "rejected"}:
+            update_fields["status"] = requested_status
+            update_fields["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+            update_fields["reviewed_by"] = user["id"]
+        elif is_owner and not is_admin and requested_status == "cancelled":
+            update_fields["status"] = "cancelled"
+        else:
+            raise HTTPException(status_code=403, detail="Only administrators can approve or reject products")
     if not update_fields:
         raise HTTPException(status_code=400, detail="No valid fields to update")
 

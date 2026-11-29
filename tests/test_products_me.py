@@ -111,6 +111,7 @@ def test_create_product_without_images(server_module):
     assert saved_product["longitude"] == 32.5825
     assert saved_product["image_urls"] == []
     assert saved_product["seller_id"] == "user-1"
+    assert saved_product["status"] == "pending"
     assert len(products.items) == 1
 
 
@@ -118,13 +119,18 @@ def test_product_listing_exposes_verified_seller_status(server_module):
     verified_id = ObjectId()
     unverified_id = ObjectId()
     products = [
-        {"_id": ObjectId(), "seller_id": str(verified_id), "sellerName": "Verified Seller"},
-        {"_id": ObjectId(), "seller_id": str(unverified_id), "sellerName": "Other Seller"},
+        {"_id": ObjectId(), "seller_id": str(verified_id), "sellerName": "Verified Seller", "status": "approved"},
+        {"_id": ObjectId(), "seller_id": str(unverified_id), "sellerName": "Other Seller", "status": "approved"},
+        {"_id": ObjectId(), "seller_id": str(unverified_id), "sellerName": "Pending Seller", "status": "pending"},
     ]
 
     class FakeProductsCollection:
-        def find(self, _query):
-            return FakeCursorWithSort(products)
+        def find(self, query):
+            if query.get("status"):
+                visible = [product for product in products if product["status"] == query["status"]]
+            else:
+                visible = products
+            return FakeCursorWithSort([dict(product) for product in visible])
 
     class FakeCursorWithSort(FakeCursor):
         def sort(self, *_args, **_kwargs):
@@ -138,10 +144,25 @@ def test_product_listing_exposes_verified_seller_status(server_module):
     server_module.db.products = FakeProductsCollection()
     server_module.db.users = FakeUsersCollection()
 
-    response = asyncio.run(server_module.list_products(None))
+    response = asyncio.run(server_module.list_products(user=None))
 
+    assert len(response) == 2
+    assert all(product["status"] == "approved" for product in response)
     assert response[0]["seller_verified"] is True
     assert response[1]["seller_verified"] is False
+
+    service_products = asyncio.run(server_module.list_products(
+        scope="service",
+        user={"id": "admin-1", "role": "admin"},
+    ))
+    assert len(service_products) == 3
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(server_module.list_products(
+            scope="service",
+            user={"id": "member-1", "role": "member"},
+        ))
+    assert error.value.status_code == 403
 
 
 def test_create_product_with_uploaded_image(server_module):
@@ -171,6 +192,35 @@ def test_create_product_with_uploaded_image(server_module):
     assert saved_product["image_urls"] == ["https://images.example.test/product.jpg"]
     cloudinary_upload.assert_awaited_once()
     assert len(products.items) == 1
+
+
+def test_only_admin_can_approve_a_product(server_module):
+    product_id = ObjectId()
+    product = {"_id": product_id, "seller_id": "seller-1", "status": "pending"}
+
+    class FakeProductsCollection:
+        async def find_one(self, _query):
+            return product
+
+        async def update_one(self, _query, update):
+            product.update(update.get("$set", {}))
+            return Mock(modified_count=1)
+
+    server_module.db.products = FakeProductsCollection()
+    admin = {"id": "admin-1", "role": "admin"}
+    approved = asyncio.run(server_module.update_product(
+        str(product_id), {"status": "approved"}, admin
+    ))
+
+    assert approved["status"] == "approved"
+    assert approved["reviewed_by"] == "admin-1"
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(server_module.update_product(
+            str(product_id), {"status": "approved"},
+            {"id": "seller-1", "role": "seller"},
+        ))
+    assert error.value.status_code == 403
 
 
 def test_create_product_uploads_multiple_images_concurrently(server_module):

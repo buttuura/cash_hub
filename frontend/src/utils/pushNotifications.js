@@ -1,7 +1,6 @@
 import { PushNotifications } from '@capacitor/push-notifications';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Capacitor } from '@capacitor/core';
-import { API_URL } from '../lib/api';
 import {
   getLocalNotificationId,
   requestNotificationPermission,
@@ -12,6 +11,7 @@ import {
 } from '../lib/notifications';
 import { acknowledgeOrderNotification } from '../lib/notificationActions';
 import { getOrderSoundEnabled } from '../lib/notificationSettings';
+import { saveFcmToken } from './pushTokenRegistration';
 
 export async function initPushNotifications(userId) {
   if (!Capacitor.isNativePlatform() || !userId) return;
@@ -27,19 +27,7 @@ export async function initPushNotifications(userId) {
   try {
     listeners.push(await PushNotifications.addListener('registration', ({ value }) => {
       if (!value) return;
-      fetch(`${API_URL}/api/push/register`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ token: value }),
-      }).then((response) => {
-        if (!response.ok) {
-          throw new Error(`FCM token registration failed (${response.status})`);
-        }
-        localStorage.setItem('cashhub_fcm_token', value);
-      }).catch((error) => {
+      saveFcmToken(value, accessToken).catch((error) => {
         console.error('Unable to save FCM token:', error);
       });
     }));

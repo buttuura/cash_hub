@@ -155,7 +155,9 @@ const ShopPage = () => {
       const cachedProducts = window.localStorage.getItem('shopProducts');
       if (cachedProducts) {
         const parsed = JSON.parse(cachedProducts);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((product) => product?.status === 'approved');
+        }
       }
     } catch (error) {
       console.warn('Failed to read cached shop products', error);

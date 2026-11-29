@@ -31,6 +31,8 @@ async def create_order(order: OrderCreate, user: Optional[dict] = Depends(get_cu
         product = await db.products.find_one({"_id": ObjectId(product_id)})
         if not product:
             raise HTTPException(status_code=400, detail="An ordered product could not be found")
+        if product.get("status") != "approved":
+            raise HTTPException(status_code=400, detail="This product is not available for ordering")
         seller_products.append(product)
 
     seller_ids = {str(product.get("seller_id") or "") for product in seller_products}
@@ -121,15 +123,26 @@ async def create_order(order: OrderCreate, user: Optional[dict] = Depends(get_cu
 
 
 @api_router.get("/orders")
-async def get_orders(user: Optional[dict] = Depends(get_current_user_optional)):
+async def get_orders(
+    scope: Optional[str] = None,
+    user: Optional[dict] = Depends(get_current_user_optional),
+):
     if not user:
         return []
 
-    if user.get("role") in ["admin", "super_admin", "treasurer"]:
+    is_admin = user.get("role") in ["admin", "super_admin", "treasurer"]
+    if scope not in [None, "service"]:
+        raise HTTPException(status_code=400, detail="Scope must be 'service'")
+    if scope == "service" and not is_admin:
+        raise HTTPException(status_code=403, detail="Only administrators can view service orders")
+
+    if scope == "service":
         orders = await db.orders.find({"deleted": {"$ne": True}}).sort("created_at", -1).to_list(1000)
     else:
         seller_conditions = [
             {"buyerId": user["id"]},
+            {"buyer_id": user["id"]},
+            {"created_by": user["id"]},
             {"seller_id": user["id"]},
         ]
         legacy_seller = await find_unique_legacy_seller(user.get("name"))
