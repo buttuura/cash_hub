@@ -15,7 +15,7 @@ import ProductCard from '../components/ProductCard';
 import ProductShareButton from '../components/ProductShareButton';
 import { OFFICERS } from '../data/officers';
 import { resolveImageUrl } from '../lib/utils';
-import { API_URL } from '../lib/api';
+import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
 import CheckoutAccountChoice from '../components/CheckoutAccountChoice';
 
@@ -151,18 +151,10 @@ const ShopPage = () => {
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
   const [selectedCategory, setSelectedCategory] = useState('food');
   const [products, setProducts] = useState(() => {
-    try {
-      const cachedProducts = window.localStorage.getItem('shopProducts');
-      if (cachedProducts) {
-        const parsed = JSON.parse(cachedProducts);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((product) => product?.status === 'approved');
-        }
-      }
-    } catch (error) {
-      console.warn('Failed to read cached shop products', error);
-    }
-    return DEFAULT_PRODUCTS;
+    const cachedProducts = readCachedProducts();
+    return cachedProducts
+      ? cachedProducts.filter((product) => product?.status === 'approved')
+      : DEFAULT_PRODUCTS;
   });
   const [orders, setOrders] = useState([]);
   const [addCategoryOpen, setAddCategoryOpen] = useState(false);
@@ -731,10 +723,8 @@ const ShopPage = () => {
   useEffect(() => {
     const fetchBackendProducts = async () => {
       try {
-        const response = await axios.get(`${API_URL}/api/products`);
-        if (Array.isArray(response.data)) {
-          setProducts(response.data.length > 0 ? response.data : []);
-        }
+        const productsResponse = await fetchProducts();
+        setProducts(productsResponse);
       } catch (error) {
         console.warn('Failed to load backend shop products', error);
         const status = error?.response?.status;
@@ -750,16 +740,10 @@ const ShopPage = () => {
   }, []);
 
   useEffect(() => {
-    window.localStorage.setItem('shopProducts', JSON.stringify(products));
-  }, [products]);
-
-  useEffect(() => {
     return registerRefreshHandler(async () => {
       try {
-        const response = await axios.get(`${API_URL}/api/products`);
-        if (Array.isArray(response.data)) {
-          setProducts(response.data.length > 0 ? response.data : []);
-        }
+        const productsResponse = await fetchProducts();
+        setProducts(productsResponse);
       } catch (error) {
         console.warn('Failed to load backend shop products', error);
         toast.error('Could not refresh products. Pull down to try again.');

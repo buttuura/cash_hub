@@ -13,7 +13,7 @@ import { ShoppingCart, Heart, Share2, ChevronLeft, ChevronRight, MapPin, Shield,
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 import { resolveImageUrl } from '../lib/utils';
-import { API_URL } from '../lib/api';
+import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
 import CheckoutAccountChoice from '../components/CheckoutAccountChoice';
 import VerifiedMemberName from '../components/VerifiedMemberName';
@@ -52,8 +52,13 @@ function ProductDetailPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, isAuthenticated, getAuthHeaders } = useAuth();
-  const [product, setProduct] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [cachedProducts] = useState(() => readCachedProducts());
+  const [product, setProduct] = useState(
+    () => cachedProducts?.find((item) => String(item.id) === String(productId)) || null
+  );
+  const [loading, setLoading] = useState(
+    () => !cachedProducts?.some((item) => String(item.id) === String(productId))
+  );
   const [currentImgIndex, setCurrentImgIndex] = useState(0);
   const mainImageScrollRef = useRef(null);
   const [quantity, setQuantity] = useState(1);
@@ -131,7 +136,16 @@ function ProductDetailPage() {
 
   useEffect(() => {
     const fetchProduct = async () => {
-      setLoading(true);
+      const cachedProduct = readCachedProducts()
+        ?.find((item) => String(item.id) === String(productId));
+      if (cachedProduct) {
+        setProduct(cachedProduct);
+        setLoading(false);
+      } else {
+        setProduct(null);
+        setLoading(true);
+      }
+
       try {
         const response = await axios.get(`${API_URL}/api/products/${productId}`);
         const data = response.data;
@@ -142,14 +156,15 @@ function ProductDetailPage() {
           setProduct(data);
         }
       } catch (error) {
-        console.error('Error fetching product, falling back to list:', error);
-        try {
-          const listRes = await axios.get(`${API_URL}/api/products`);
-          const found = (listRes.data || []).find(p => p.id === productId);
-          setProduct(found || null);
-        } catch (listError) {
-          console.error('Error fetching product list:', listError);
-          setProduct(null);
+        console.error('Error fetching product:', error);
+        if (!cachedProduct) {
+          try {
+            const products = await fetchProducts();
+            const found = products.find((item) => String(item.id) === String(productId));
+            setProduct(found || null);
+          } catch (listError) {
+            console.error('Error fetching product list:', listError);
+          }
         }
       } finally {
         setLoading(false);

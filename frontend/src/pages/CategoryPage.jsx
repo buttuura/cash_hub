@@ -15,7 +15,7 @@ import ProductCard from '../components/ProductCard';
 import { exportLoanAgreementPDF } from '../utils/pdfExport';
 import { OFFICERS } from '../data/officers';
 import { resolveImageUrl } from '../lib/utils';
-import { API_URL } from '../lib/api';
+import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
 
 const ICON_MAP = {
@@ -63,7 +63,7 @@ const CategoryPage = () => {
   const { user, isAuthenticated } = useAuth();
   const isSeller = String(user?.membership_type || '').toLowerCase() === 'seller';
   const [categories] = useState(DEFAULT_CATEGORIES);
-  const [products, setProducts] = useState([]);
+  const [products, setProducts] = useState(() => readCachedProducts() || []);
   const [orders, setOrders] = useState([]);
   const [searchQuery, setSearchQuery] = useState(initialSearch);
   const [displayCount, setDisplayCount] = useState(PRODUCTS_PER_PAGE);
@@ -121,18 +121,18 @@ const CategoryPage = () => {
   useEffect(() => { window.localStorage.setItem('cash_hub_cart', JSON.stringify(cart)); }, [cart]);
 
   useEffect(() => {
-    const fetchProducts = async () => {
+    const loadProducts = async () => {
       try {
-        const response = await axios.get(`${API_URL}/api/products`);
-        if (Array.isArray(response.data)) setProducts(response.data);
+        const responseProducts = await fetchProducts();
+        setProducts(responseProducts);
       } catch (error) {
         console.warn('Failed to load products', error);
       }
     };
-    fetchProducts();
+    loadProducts();
 
     return registerRefreshHandler(async () => {
-      await fetchProducts();
+      await loadProducts();
       if (isSeller) await fetchOrders();
     });
   }, [isSeller]);
