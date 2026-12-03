@@ -1,4 +1,19 @@
-import { optimizeProductImage } from './productImage';
+import { getProductThumbnailUrl, optimizeProductImage } from './productImage';
+
+describe('getProductThumbnailUrl', () => {
+  it('requests a compressed, resized Cloudinary image for product cards', () => {
+    expect(getProductThumbnailUrl('https://res.cloudinary.com/demo/image/upload/v123/product.jpg'))
+      .toBe('https://res.cloudinary.com/demo/image/upload/f_auto,q_auto:eco,w_480,c_limit/v123/product.jpg');
+  });
+
+  it('leaves non-Cloudinary and already-transformed images unchanged', () => {
+    const externalImage = 'https://images.example.com/product.jpg';
+    const transformedImage = 'https://res.cloudinary.com/demo/image/upload/c_fill,w_300/v123/product.jpg';
+
+    expect(getProductThumbnailUrl(externalImage)).toBe(externalImage);
+    expect(getProductThumbnailUrl(transformedImage)).toBe(transformedImage);
+  });
+});
 
 describe('optimizeProductImage', () => {
   it('leaves small and unsupported image files unchanged', async () => {

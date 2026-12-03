@@ -18,6 +18,7 @@ import { resolveImageUrl } from '../lib/utils';
 import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
 import CheckoutAccountChoice from '../components/CheckoutAccountChoice';
+import { getProductThumbnailUrl } from '../utils/productImage';
 
 const ICON_MAP = {
   'food': ShoppingBag,
@@ -1278,7 +1279,7 @@ const handleOpenPurchase = (product) => {
                                     {displayImage ? (
                                       <div className={`overflow-hidden rounded-t-2xl ${index === 0 ? 'bg-transparent' : 'bg-[#F4F8EF]'} relative`}>
                                         <img
-                                          src={getImageUrl(displayImage)}
+                                          src={getProductThumbnailUrl(getImageUrl(displayImage))}
                                           alt={product.title}
                                           loading="lazy"
                                           decoding="async"
@@ -1389,62 +1390,49 @@ const handleOpenPurchase = (product) => {
               </CardFooter>
             </Card>
 
-            <Card className="relative overflow-hidden rounded-[32px] border border-[#B9D2B2] bg-gradient-to-br from-[#F5FAF2] via-white to-[#E8F3E4] p-6 shadow-md dark:border-[#49634D] dark:from-[#17231A] dark:via-[#202C23] dark:to-[#26392A]">
-              <div aria-hidden="true" className="pointer-events-none absolute -right-10 -top-14 h-48 w-48 rounded-full border-[18px] border-[#2B6F38]/[0.07] dark:border-[#A8D5A6]/[0.08]" />
-              <div aria-hidden="true" className="pointer-events-none absolute -bottom-16 right-1/3 h-36 w-36 rounded-full bg-[#2B6F38]/[0.06] blur-2xl dark:bg-[#A8D5A6]/[0.07]" />
-              <CardHeader className="relative z-10">
-                <div className="flex flex-wrap items-center justify-between gap-4">
+            <Card className="relative overflow-hidden rounded-3xl border border-[#B9D2B2] bg-gradient-to-br from-[#F5FAF2] via-white to-[#E8F3E4] p-5 shadow-sm dark:border-[#49634D] dark:from-[#17231A] dark:via-[#202C23] dark:to-[#26392A]">
+              <CardHeader className="relative z-10 p-0">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#2B6F38]/10 text-[#2B6F38] dark:bg-[#A8D5A6]/15 dark:text-[#A8D5A6]">
-                      <Users className="h-6 w-6" aria-hidden="true" />
-                    </span>
-                    <div>
-                      <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#2B6F38] dark:text-[#A8D5A6]">Grow stronger together</p>
-                      <CardTitle className="mt-1 text-xl text-[#172B12] dark:text-[#EEF7EE]">Class One Savings Group (C1SGroup)</CardTitle>
-                    </div>
-                  </div>
-                  <span className="rounded-full border border-[#A8C9A2] bg-[#E4F2DF] px-4 py-2 text-sm font-bold text-[#22592D] dark:border-[#648269] dark:bg-[#304A35] dark:text-[#C3E8BD]">
-                    Joining is free
-                  </span>
-                </div>
-                <CardDescription className="mt-3 max-w-3xl text-[#4B5A45] dark:text-[#C7D5C9]">
-                  We save together as a group. Members contribute to shared savings and receive their share at the end of the year. We also help one another make money and grow our businesses.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="relative z-10 space-y-5">
-                <div className="grid gap-3 md:grid-cols-3">
-                  <div className="rounded-2xl border border-[#DCE8D8] bg-white/80 p-4 shadow-sm transition-transform hover:-translate-y-0.5 dark:border-[#3D5141] dark:bg-[#26342A]/90">
-                    <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-[#E8F3E4] text-[#2B6F38] dark:bg-[#354D39] dark:text-[#B7DDB2]">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#2B6F38]/10 text-[#2B6F38] dark:bg-[#A8D5A6]/15 dark:text-[#A8D5A6]">
                       <Users className="h-5 w-5" aria-hidden="true" />
                     </span>
-                    <h3 className="font-semibold text-[#172B12] dark:text-[#EEF7EE]">Ordinary Member</h3>
-                    <p className="mt-1 text-sm leading-relaxed text-[#4B5A45] dark:text-[#C7D5C9]">Save with the group and share in the profits at year-end.</p>
+                    <div>
+                      <CardTitle className="text-lg text-[#172B12] dark:text-[#EEF7EE]">Class One Savings Group (C1SGroup)</CardTitle>
+                      <CardDescription className="mt-1 text-sm text-[#4B5A45] dark:text-[#C7D5C9]">
+                        Save together. Sell together. Share year-end profits.
+                      </CardDescription>
+                    </div>
                   </div>
-                  <div className="rounded-2xl border border-[#DCE8D8] bg-white/80 p-4 shadow-sm transition-transform hover:-translate-y-0.5 dark:border-[#3D5141] dark:bg-[#26342A]/90">
-                    <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-[#E8F3E4] text-[#2B6F38] dark:bg-[#354D39] dark:text-[#B7DDB2]">
-                      <Store className="h-5 w-5" aria-hidden="true" />
-                    </span>
-                    <h3 className="font-semibold text-[#172B12] dark:text-[#EEF7EE]">Seller Member</h3>
-                    <p className="mt-1 text-sm leading-relaxed text-[#4B5A45] dark:text-[#C7D5C9]">Sell products in our community and reach more customers.</p>
-                  </div>
-                  <div className="rounded-2xl border border-[#DCE8D8] bg-white/80 p-4 shadow-sm transition-transform hover:-translate-y-0.5 dark:border-[#3D5141] dark:bg-[#26342A]/90">
-                    <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-[#E8F3E4] text-[#2B6F38] dark:bg-[#354D39] dark:text-[#B7DDB2]">
-                      <Crown className="h-5 w-5" aria-hidden="true" />
-                    </span>
-                    <h3 className="font-semibold text-[#172B12] dark:text-[#EEF7EE]">Premium Member</h3>
-                    <p className="mt-1 text-sm leading-relaxed text-[#4B5A45] dark:text-[#C7D5C9]">Get more benefits, opportunities, and support to grow your business.</p>
-                  </div>
+                  <span className="rounded-full border border-[#A8C9A2] bg-[#E4F2DF] px-3 py-1.5 text-xs font-bold text-[#22592D] dark:border-[#648269] dark:bg-[#304A35] dark:text-[#C3E8BD]">
+                    Free to join
+                  </span>
                 </div>
-              </CardContent>
-              <CardFooter className="relative z-10 flex-col items-start gap-4 border-t border-[#DCE8D8] pt-5 dark:border-[#425B45] sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#2B6F38] dark:text-[#A8D5A6]">Our common goal</p>
-                  <p className="mt-1 text-sm font-medium text-[#4B5A45] dark:text-[#C7D5C9]">Save together, sell together, and make more profit.</p>
-                </div>
-                <Button onClick={() => navigate('/register')} className="rounded-full bg-[#2B6F38] px-5 text-white hover:bg-[#22592D] dark:bg-[#A8D5A6] dark:text-[#17231A] dark:hover:bg-[#C3E8BD]">
+              </CardHeader>
+              <CardContent className="relative z-10 px-0 pb-0 pt-3">
+                <details className="group">
+                  <summary className="w-fit cursor-pointer text-sm font-semibold text-[#2B6F38] underline-offset-4 hover:underline dark:text-[#A8D5A6]">
+                    See membership options
+                  </summary>
+                  <div className="mt-3 grid gap-2 text-sm sm:grid-cols-3">
+                    <p className="rounded-xl border border-[#DCE8D8] bg-white/80 p-3 text-[#4B5A45] dark:border-[#3D5141] dark:bg-[#26342A]/90 dark:text-[#C7D5C9]">
+                      <Users className="mb-1 h-4 w-4 text-[#2B6F38] dark:text-[#A8D5A6]" aria-hidden="true" />
+                      <span className="font-semibold text-[#172B12] dark:text-[#EEF7EE]">Ordinary:</span> Save and share year-end profits.
+                    </p>
+                    <p className="rounded-xl border border-[#DCE8D8] bg-white/80 p-3 text-[#4B5A45] dark:border-[#3D5141] dark:bg-[#26342A]/90 dark:text-[#C7D5C9]">
+                      <Store className="mb-1 h-4 w-4 text-[#2B6F38] dark:text-[#A8D5A6]" aria-hidden="true" />
+                      <span className="font-semibold text-[#172B12] dark:text-[#EEF7EE]">Seller:</span> List products for the community.
+                    </p>
+                    <p className="rounded-xl border border-[#DCE8D8] bg-white/80 p-3 text-[#4B5A45] dark:border-[#3D5141] dark:bg-[#26342A]/90 dark:text-[#C7D5C9]">
+                      <Crown className="mb-1 h-4 w-4 text-[#2B6F38] dark:text-[#A8D5A6]" aria-hidden="true" />
+                      <span className="font-semibold text-[#172B12] dark:text-[#EEF7EE]">Premium:</span> More benefits and business support.
+                    </p>
+                  </div>
+                </details>
+                <Button onClick={() => navigate('/register')} className="mt-3 rounded-full bg-[#2B6F38] px-5 text-white hover:bg-[#22592D] dark:bg-[#A8D5A6] dark:text-[#17231A] dark:hover:bg-[#C3E8BD]">
                   Join for free <ArrowRight className="ml-2 h-4 w-4" aria-hidden="true" />
                 </Button>
-              </CardFooter>
+              </CardContent>
             </Card>
 
             <section className="space-y-6">

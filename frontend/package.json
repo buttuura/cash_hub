@@ -76,6 +76,8 @@
   },
   "browserslist": {
     "production": [
+      "kaios 2.5",
+      "firefox 48",
       ">0.2%",
       "not dead",
       "not op_mini all"

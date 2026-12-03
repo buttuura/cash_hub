@@ -6,6 +6,7 @@ import { ShoppingCart } from 'lucide-react';
 import { ChevronLeft, ChevronRight, Phone, MessageCircle } from 'lucide-react';
 import ProductShareButton from './ProductShareButton';
 import VerifiedMemberName from './VerifiedMemberName';
+import { getProductThumbnailUrl } from '../utils/productImage';
 
 function ProductCard({ product, onAddToCart, onBuyNow, getImageUrl }) {
   const [currentImgIndex, setCurrentImgIndex] = useState(0);
@@ -40,7 +41,7 @@ function ProductCard({ product, onAddToCart, onBuyNow, getImageUrl }) {
         {allImages.length > 0 ? (
           <div className="relative overflow-hidden rounded-t-xl bg-slate-50">
             <img
-              src={getImageUrl(allImages[currentImgIndex])}
+              src={getProductThumbnailUrl(getImageUrl(allImages[currentImgIndex]))}
               alt={product.title}
               loading="lazy"
               decoding="async"

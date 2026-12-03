@@ -2,6 +2,22 @@ const MAX_PRODUCT_IMAGE_EDGE = 1600;
 const MIN_PRODUCT_IMAGE_SIZE = 300 * 1024;
 const COMPRESSIBLE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
+export const getProductThumbnailUrl = (imageUrl) => {
+  if (typeof imageUrl !== 'string') return imageUrl;
+
+  const uploadPath = /^https?:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//i;
+  const match = imageUrl.match(uploadPath);
+  if (!match) return imageUrl;
+
+  const pathAfterUpload = imageUrl.slice(match[0].length);
+  const firstPathSegment = pathAfterUpload.split('/')[0];
+  if (/^(?:a_|b_|c_|dpr_|e_|f_|fl_|g_|h_|l_|o_|q_|r_|t_|w_|x_|y_|z_)/i.test(firstPathSegment)) {
+    return imageUrl;
+  }
+
+  return `${match[0]}f_auto,q_auto:eco,w_480,c_limit/${pathAfterUpload}`;
+};
+
 export const optimizeProductImage = async (file) => {
   if (
     file.size < MIN_PRODUCT_IMAGE_SIZE ||
