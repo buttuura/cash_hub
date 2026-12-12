@@ -23,63 +23,28 @@ html.dark {
   to { transform: rotate(360deg); }
 }
 
-@keyframes hero-rgb-rotate {
-  to { transform: rotate(360deg); }
+@keyframes hero-quick-loan-rgb {
+  0%, 100% { background-color: rgb(255, 82, 82); }
+  14% { background-color: rgb(255, 171, 64); }
+  28% { background-color: rgb(255, 224, 102); }
+  42% { background-color: rgb(105, 219, 124); }
+  56% { background-color: rgb(77, 201, 202); }
+  70% { background-color: rgb(116, 173, 255); }
+  84% { background-color: rgb(177, 151, 252); }
 }
 
-@keyframes hero-quick-loan-nudge {
-  0%, 70%, 100% { transform: translate(0, 0) rotate(0); }
-  74% { transform: translate(-3px, -4px) rotate(-3deg); }
-  78% { transform: translate(3px, 0) rotate(3deg); }
-  82% { transform: translate(-3px, -2px) rotate(-2deg); }
-  86% { transform: translate(3px, 0) rotate(2deg); }
-  90% { transform: translate(-1px, 0) rotate(-1deg); }
-  94% { transform: translate(1px, 0) rotate(1deg); }
+@keyframes hero-quick-loan-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
 }
 
 .hero-rgb-button {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  border: 0;
-  background: transparent;
+  background-color: rgb(255, 82, 82);
 }
 
 .hero-quick-loan {
-  animation: hero-quick-loan-nudge 3.8s ease-in-out infinite;
-}
-
-.hero-rgb-button::before,
-.hero-rgb-button::after {
-  position: absolute;
-  content: "";
-  border-radius: inherit;
-}
-
-.hero-rgb-button::before {
-  z-index: -2;
-  inset: -150%;
-  background: conic-gradient(#ff1744, #ff9100, #ffea00, #00e676, #00b0ff, #651fff, #f500ff, #ff1744);
-  animation: hero-rgb-rotate 3s linear infinite;
-}
-
-.hero-rgb-button::after {
-  z-index: -1;
-  inset: 2px;
-  background: #fff;
-  transition: background-color 150ms ease;
-}
-
-.hero-rgb-button:hover::after {
-  background: #ecf8e9;
-}
-
-html.dark .hero-rgb-button::after {
-  background: #202522;
-}
-
-html.dark .hero-rgb-button:hover::after {
-  background: #2a332d;
+  animation: hero-quick-loan-pulse 1.8s ease-in-out infinite, hero-quick-loan-rgb 8s linear infinite;
+  transform-origin: center;
 }
 
 .hero-rgb-button:focus-visible {
@@ -87,10 +52,6 @@ html.dark .hero-rgb-button:hover::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero-rgb-button::before {
-    animation: none;
-  }
-
   .hero-quick-loan {
     animation: none;
   }
