@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import axios from 'axios';
 
-const NATIVE_API_URL = 'https://cash-hub.onrender.com';
+const NATIVE_API_URL = 'https://api.c1group.site';
 const PRODUCTS_CACHE_KEY = 'shopProducts';
 
 const ENV_API_URL = (process.env.REACT_APP_BACKEND_URL || '').trim().replace(/\/+$/, '');

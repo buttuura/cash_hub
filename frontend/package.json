@@ -71,7 +71,7 @@
     "start": "craco start",
     "build": "craco build",
     "test": "craco test",
-    "android:build": "set \"REACT_APP_BACKEND_URL=https://cash-hub.onrender.com\" && npm run build && npx cap sync android",
+    "android:build": "set \"REACT_APP_BACKEND_URL=https://api.c1group.site\" && npm run build && npx cap sync android && cd android && gradlew.bat assembleDebug",
     "android:sync": "npx cap sync android"
   },
   "browserslist": {

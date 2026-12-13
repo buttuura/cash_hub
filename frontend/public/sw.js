@@ -210,6 +210,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  if (event.request.method === 'GET' && new URL(event.request.url).pathname.startsWith('/downloads/')) {
+    return;
+  }
+
   if (event.request.method !== 'GET') {
     if (isQueueableWrite(event.request)) {
       event.respondWith(fetch(event.request.clone()).catch(() => queueWrite(event.request)));

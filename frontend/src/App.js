@@ -1,5 +1,5 @@
 import React, { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ThemeProvider } from 'next-themes';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { Toaster } from 'sonner';
@@ -8,6 +8,7 @@ import ShopPage from './pages/ShopPage';
 import NotificationSound from './components/NotificationSound';
 import './App.css';
 import { initPushNotifications } from './utils/pushNotifications';
+import { readProductReturnPosition, restoreProductReturnPosition } from './lib/productReturnPosition';
 
 const LoginPage = lazy(() => import('./pages/LoginPage'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage'));
@@ -139,11 +140,39 @@ function PushHandler() {
   }, [isAuthenticated, user]);
   return null;
 }
+
+function ProductReturnRestoration() {
+  const location = useLocation();
+  const currentPath = `${location.pathname}${location.search}`;
+
+  React.useLayoutEffect(() => {
+    const savedPosition = readProductReturnPosition();
+    if (!savedPosition || savedPosition.destinationPath !== currentPath) return undefined;
+
+    const deadline = Date.now() + 3000;
+    let frameId;
+    const restorePosition = () => {
+      if (restoreProductReturnPosition(savedPosition)) return;
+      if (Date.now() < deadline) {
+        frameId = window.requestAnimationFrame(restorePosition);
+        return;
+      }
+      restoreProductReturnPosition(savedPosition, { allowFallback: true });
+    };
+
+    frameId = window.requestAnimationFrame(restorePosition);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [currentPath, location.key]);
+
+  return null;
+}
+
 function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
         <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false} storageKey="cashhub-theme">
+          <ProductReturnRestoration />
           <NotificationSound />
           <PushHandler />
           <PullToRefresh>

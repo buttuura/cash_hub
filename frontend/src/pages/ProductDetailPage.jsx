@@ -15,6 +15,7 @@ import { Share } from '@capacitor/share';
 import { resolveImageUrl } from '../lib/utils';
 import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
+import { readProductReturnPosition, updateProductReturnPosition } from '../lib/productReturnPosition';
 import CheckoutAccountChoice from '../components/CheckoutAccountChoice';
 import VerifiedMemberName from '../components/VerifiedMemberName';
 const PUBLIC_APP_URL = process.env.REACT_APP_PUBLIC_APP_URL || 'https://c1group.site';
@@ -130,6 +131,18 @@ function ProductDetailPage() {
   };
 
   const handleBackToShop = () => {
+    const savedPosition = readProductReturnPosition();
+    if (savedPosition?.productId === String(productId)) {
+      updateProductReturnPosition({
+        ...savedPosition,
+        destinationPath: savedPosition.sourcePath,
+        focusProduct: false,
+      });
+      const historyIndex = window.history.state?.idx;
+      navigate(Number.isInteger(historyIndex) && historyIndex > 0 ? -1 : savedPosition.sourcePath);
+      return;
+    }
+
     const historyIndex = window.history.state?.idx;
     navigate(Number.isInteger(historyIndex) && historyIndex > 0 ? -1 : '/shop');
   };
@@ -565,7 +578,16 @@ function ProductDetailPage() {
   };
 
   const handleVisitStore = () => {
-    navigate(`/shop?seller=${encodeURIComponent(product.sellerName || product.seller_name || 'Member')}`);
+    const storePath = `/shop?seller=${encodeURIComponent(product.sellerName || product.seller_name || 'Member')}`;
+    const savedPosition = readProductReturnPosition();
+    if (savedPosition?.productId === String(productId)) {
+      updateProductReturnPosition({
+        ...savedPosition,
+        destinationPath: storePath,
+        focusProduct: true,
+      });
+    }
+    navigate(storePath);
   };
 
   if (loading) {

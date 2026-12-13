@@ -8,7 +8,7 @@ jest.mock('axios', () => ({
 describe('resolveApiUrl', () => {
   it('uses the active backend for production web builds without an override', () => {
     expect(resolveApiUrl({ isNative: false, envApiUrl: '', nodeEnv: 'production' }))
-      .toBe('https://cash-hub.onrender.com');
+      .toBe('https://api.c1group.site');
   });
 
   it('uses the configured backend for both web and native builds', () => {
@@ -25,7 +25,7 @@ describe('resolveApiUrl', () => {
     expect(resolveApiUrl({ isNative: false, envApiUrl: '', nodeEnv: 'development' }))
       .toBe('http://localhost:8000');
     expect(resolveApiUrl({ isNative: true, envApiUrl: '', nodeEnv: 'development' }))
-      .toBe('https://cash-hub.onrender.com');
+      .toBe('https://api.c1group.site');
   });
 });
 

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, BellRing, Camera, Check, Copy, Moon, ShoppingCart, Sun, UserRound } from 'lucide-react';
+import { ArrowLeft, BellRing, Camera, Check, Copy, Download, Moon, ShoppingCart, Sun, UserRound } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -14,6 +15,7 @@ import { resolveImageUrl } from '../lib/utils';
 import { getOrderSoundEnabled, saveOrderSoundEnabled } from '../lib/notificationSettings';
 
 const SettingsPage = () => {
+  const showAndroidAppDownload = !Capacitor.isNativePlatform();
   const navigate = useNavigate();
   const { resolvedTheme, setTheme } = useTheme();
   const { user, getAuthHeaders, refreshUser } = useAuth();
@@ -296,6 +298,23 @@ const SettingsPage = () => {
             </form>
           </CardContent>
         </Card>
+
+        {showAndroidAppDownload && (
+          <Card className="border-[#E8EBE8] shadow-sm">
+            <CardHeader>
+              <CardTitle>Android application</CardTitle>
+              <CardDescription>Download the latest Android installer. To update an installed app, install the new APK on your device.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button asChild variant="outline" className="gap-2">
+                <a href="/downloads/c1sGroup.apk" download="c1sGroup.apk">
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  Download Android app
+                </a>
+              </Button>
+            </CardContent>
+          </Card>
+        )}
 
         <Card className="border-[#E8EBE8] shadow-sm">
           <CardHeader>

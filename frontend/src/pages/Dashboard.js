@@ -245,7 +245,8 @@ const Dashboard = () => {
   const [announcementHistory, setAnnouncementHistory] = useState([]);
   const [currentAnnouncement, setCurrentAnnouncement] = useState({ message: '', author: '', updated_at: null });
   const [announcementDismissed, setAnnouncementDismissed] = useState(false);
-  const [shopHeroPosterUrls, setShopHeroPosterUrls] = useState(['/hero_bg_img.jpeg']);
+  const [shopHeroPosters, setShopHeroPosters] = useState([{ image_url: '/hero_bg_img.jpeg', eyebrow: '', title: '', description: '' }]);
+  const [shopHeroPosterDrafts, setShopHeroPosterDrafts] = useState([]);
   const [shopHeroPosterUploading, setShopHeroPosterUploading] = useState(false);
   const [shopHeroPosterDeletingUrl, setShopHeroPosterDeletingUrl] = useState(null);
 
@@ -288,10 +289,23 @@ const Dashboard = () => {
     axios.get(`${API_URL}/api/shop/hero-poster`)
       .then((response) => {
         if (!cancelled) {
+          const slides = Array.isArray(response.data?.slides)
+            ? response.data.slides.filter((slide) => slide && typeof slide.image_url === 'string' && slide.image_url.trim())
+            : [];
           const imageUrls = Array.isArray(response.data?.image_urls)
             ? response.data.image_urls.filter((url) => typeof url === 'string' && url.trim())
             : [];
-          setShopHeroPosterUrls(imageUrls.length ? imageUrls : [response.data?.image_url || '/hero_bg_img.jpeg']);
+          const posters = slides.length
+            ? slides.map((slide) => ({
+              image_url: slide.image_url,
+              eyebrow: typeof slide.eyebrow === 'string' ? slide.eyebrow : '',
+              title: typeof slide.title === 'string' ? slide.title : '',
+              description: typeof slide.description === 'string' ? slide.description : '',
+            }))
+            : imageUrls.map((image_url) => ({ image_url, eyebrow: '', title: '', description: '' }));
+          setShopHeroPosters(posters.length
+            ? posters
+            : [{ image_url: response.data?.image_url || '/hero_bg_img.jpeg', eyebrow: '', title: '', description: '' }]);
         }
       })
       .catch(() => {});
@@ -997,7 +1011,7 @@ useEffect(() => {
     }
   };
 
-  const handleShopHeroPosterUpload = async (event) => {
+  const handleShopHeroPosterFilesSelected = (event) => {
     const input = event.currentTarget;
     const files = Array.from(input.files || []);
     if (!files.length) return;
@@ -1007,32 +1021,57 @@ useEffect(() => {
       return;
     }
 
+    setShopHeroPosterDrafts(files.map((file) => ({ file, eyebrow: '', title: '', description: '' })));
+  };
+
+  const updateShopHeroPosterDraft = (index, updates) => {
+    setShopHeroPosterDrafts((drafts) => drafts.map((draft, draftIndex) => (
+      draftIndex === index ? { ...draft, ...updates } : draft
+    )));
+  };
+
+  const handleShopHeroPosterUpload = async () => {
+    if (!shopHeroPosterDrafts.length) return;
+    const draftsToUpload = shopHeroPosterDrafts;
     setShopHeroPosterUploading(true);
     try {
       const headers = getAuthHeaders();
-      for (const file of files) {
+      let savedPosters = shopHeroPosters.filter((poster) => poster.image_url !== '/hero_bg_img.jpeg');
+      for (const draft of draftsToUpload) {
         const formData = new FormData();
-        formData.append('file', file);
+        formData.append('file', draft.file);
         const uploadResponse = await axios.post(`${API_URL}/api/uploads`, formData, { headers });
         const imageUrl = uploadResponse.data?.url;
         if (!imageUrl) throw new Error('Image upload did not return a URL');
 
         const response = await axios.post(
           `${API_URL}/api/shop/hero-poster`,
-          { image_url: imageUrl },
+          {
+            image_url: imageUrl,
+            eyebrow: draft.eyebrow,
+            title: draft.title,
+            description: draft.description,
+          },
           { headers }
         );
-        const imageUrls = Array.isArray(response.data?.image_urls)
-          ? response.data.image_urls
-          : [...shopHeroPosterUrls.filter((url) => url !== '/hero_bg_img.jpeg'), imageUrl];
-        setShopHeroPosterUrls(imageUrls.length ? imageUrls : [imageUrl]);
+        const slides = Array.isArray(response.data?.slides)
+          ? response.data.slides
+          : [...savedPosters, {
+            image_url: imageUrl,
+            eyebrow: draft.eyebrow,
+            title: draft.title,
+            description: draft.description,
+          }];
+        savedPosters = slides;
+        setShopHeroPosters(slides);
+        setShopHeroPosterDrafts((drafts) => drafts.slice(1));
       }
-      toast.success(files.length === 1 ? 'Shop hero poster updated' : 'Shop hero posters updated');
+      if (shopHeroPosterInputRef.current) shopHeroPosterInputRef.current.value = '';
+      toast.success(draftsToUpload.length === 1 ? 'Shop hero poster updated' : 'Shop hero posters updated');
     } catch (error) {
       toast.error(error.response?.data?.detail || error.message || 'Failed to update hero poster');
     } finally {
       setShopHeroPosterUploading(false);
-      input.value = '';
     }
   };
 
@@ -1043,10 +1082,12 @@ useEffect(() => {
         headers: getAuthHeaders(),
         data: { image_url: imageUrl },
       });
-      const imageUrls = Array.isArray(response.data?.image_urls)
-        ? response.data.image_urls
-        : shopHeroPosterUrls.filter((url) => url !== imageUrl);
-      setShopHeroPosterUrls(imageUrls.length ? imageUrls : ['/hero_bg_img.jpeg']);
+      const slides = Array.isArray(response.data?.slides)
+        ? response.data.slides
+        : shopHeroPosters.filter((poster) => poster.image_url !== imageUrl);
+      setShopHeroPosters(slides.length
+        ? slides
+        : [{ image_url: '/hero_bg_img.jpeg', eyebrow: '', title: '', description: '' }]);
       toast.success('Shop hero poster removed');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to remove hero poster');
@@ -5935,41 +5976,48 @@ return (
                 </div>
 
                 {isTreasurer && (
-                  <div className="mt-6 flex flex-col gap-4 border-t border-[#E8EBE8] pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="mt-6 flex flex-col gap-4 border-t border-[#E8EBE8] pt-4">
                     <div>
                       <h4 className="text-sm font-semibold text-[#1E231F]">Shop hero poster</h4>
-                      <p className="text-sm text-[#5C665D]">Upload multiple hero images; the shop cycles through them every 5 seconds.</p>
+                      <p className="text-sm text-[#5C665D]">Upload hero images with an optional label, headline, and supporting text for each. The shop cycles through them every 5 seconds.</p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      {shopHeroPosterUrls.map((imageUrl) => (
-                        <div key={imageUrl} className="relative">
-                          <img
-                            src={imageUrl}
-                            alt="Shop hero poster"
-                            className="h-16 w-28 rounded-md object-cover"
-                          />
-                          {imageUrl !== '/hero_bg_img.jpeg' && (
-                            <Button
-                              type="button"
-                              variant="destructive"
-                              size="icon"
-                              disabled={shopHeroPosterDeletingUrl === imageUrl || shopHeroPosterUploading}
-                              onClick={() => handleShopHeroPosterDelete(imageUrl)}
-                              className="absolute -right-2 -top-2 h-7 w-7 rounded-full"
-                              aria-label="Remove shop hero poster"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
-                        </div>
-                      ))}
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {shopHeroPosters.map((poster) => (
+                          <div key={poster.image_url} className="relative w-36 rounded-lg border border-[#E8EBE8] bg-white p-2">
+                            <img
+                              src={poster.image_url}
+                              alt={poster.title || 'Shop hero poster'}
+                              className="h-16 w-full rounded-md object-cover"
+                            />
+                            {(poster.eyebrow || poster.title || poster.description) && (
+                              <p className="mt-1 truncate text-xs text-[#5C665D]">
+                                {poster.eyebrow || poster.title || poster.description}
+                              </p>
+                            )}
+                            {poster.image_url !== '/hero_bg_img.jpeg' && (
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                size="icon"
+                                disabled={shopHeroPosterDeletingUrl === poster.image_url || shopHeroPosterUploading}
+                                onClick={() => handleShopHeroPosterDelete(poster.image_url)}
+                                className="absolute -right-2 -top-2 h-7 w-7 rounded-full"
+                                aria-label="Remove shop hero poster"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                       <input
                         ref={shopHeroPosterInputRef}
                         type="file"
                         accept="image/*"
                         multiple
                         className="hidden"
-                        onChange={handleShopHeroPosterUpload}
+                        onChange={handleShopHeroPosterFilesSelected}
                       />
                       <Button
                         type="button"
@@ -5979,8 +6027,62 @@ return (
                         className="shrink-0"
                       >
                         <ImagePlus className="mr-2 h-4 w-4" />
-                        {shopHeroPosterUploading ? 'Uploading...' : 'Upload posters'}
+                        Choose posters
                       </Button>
+                      {shopHeroPosterDrafts.length > 0 && (
+                        <div className="space-y-3 rounded-xl border border-[#E8EBE8] bg-[#FAFAF8] p-3">
+                          {shopHeroPosterDrafts.map((draft, index) => (
+                            <div key={`${draft.file.name}-${index}`} className="grid gap-2 rounded-lg bg-white p-3">
+                              <p className="truncate text-sm font-medium text-[#1E231F]">{draft.file.name}</p>
+                              <Input
+                                value={draft.eyebrow}
+                                maxLength={60}
+                                disabled={shopHeroPosterUploading}
+                                placeholder="Small label, e.g. Group marketplace"
+                                aria-label={`Small label for ${draft.file.name}`}
+                                onChange={(event) => updateShopHeroPosterDraft(index, { eyebrow: event.target.value })}
+                              />
+                              <Input
+                                value={draft.title}
+                                maxLength={120}
+                                disabled={shopHeroPosterUploading}
+                                placeholder="Headline, e.g. Buy, sell and access fast member loans in one place."
+                                aria-label={`Headline for ${draft.file.name}`}
+                                onChange={(event) => updateShopHeroPosterDraft(index, { title: event.target.value })}
+                              />
+                              <Textarea
+                                value={draft.description}
+                                maxLength={300}
+                                rows={2}
+                                disabled={shopHeroPosterUploading}
+                                placeholder="Supporting text, e.g. Discover trusted sellers, place purchase requests, or request a quick loan."
+                                aria-label={`Supporting text for ${draft.file.name}`}
+                                onChange={(event) => updateShopHeroPosterDraft(index, { description: event.target.value })}
+                              />
+                            </div>
+                          ))}
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              disabled={shopHeroPosterUploading}
+                              onClick={() => {
+                                setShopHeroPosterDrafts([]);
+                                if (shopHeroPosterInputRef.current) shopHeroPosterInputRef.current.value = '';
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              type="button"
+                              disabled={shopHeroPosterUploading || Boolean(shopHeroPosterDeletingUrl)}
+                              onClick={handleShopHeroPosterUpload}
+                            >
+                              {shopHeroPosterUploading ? 'Uploading...' : `Upload ${shopHeroPosterDrafts.length} poster${shopHeroPosterDrafts.length === 1 ? '' : 's'}`}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

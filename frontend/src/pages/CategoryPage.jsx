@@ -11,7 +11,7 @@ import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { Label } from '../components/ui/label';
 import { ShoppingCart, Search, Menu, X, Sparkles } from 'lucide-react';
-import ProductCard from '../components/ProductCard';
+import ScrollableProductGrid from '../components/ScrollableProductGrid';
 import { exportLoanAgreementPDF } from '../utils/pdfExport';
 import { OFFICERS } from '../data/officers';
 import { resolveImageUrl } from '../lib/utils';
@@ -32,7 +32,7 @@ const ICON_MAP = {
   'services': Sparkles,
 };
 
-const PRODUCTS_PER_PAGE = 100;
+const PRODUCTS_PER_PAGE = 50;
 
 const DEFAULT_CATEGORIES = [
   { id: 'food', name: 'Food' },
@@ -66,7 +66,7 @@ const CategoryPage = () => {
   const [products, setProducts] = useState(() => readCachedProducts() || []);
   const [orders, setOrders] = useState([]);
   const [searchQuery, setSearchQuery] = useState(initialSearch);
-  const [displayCount, setDisplayCount] = useState(PRODUCTS_PER_PAGE);
+  const [currentPage, setCurrentPage] = useState(1);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState(categoryId || 'all');
   const [cart, setCart] = useState(() => {
@@ -139,10 +139,15 @@ const CategoryPage = () => {
 
   useEffect(() => {
     const urlSearch = searchParams.get('search') || '';
-    setDisplayCount(PRODUCTS_PER_PAGE);
+    setCurrentPage(1);
     setSearchQuery(urlSearch);
     setSelectedCategory(categoryId || 'all');
   }, [categoryId, location.search]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [categoryId, searchQuery]);
+
 
   useEffect(() => {
     if (isSeller) {
@@ -389,8 +394,14 @@ const CategoryPage = () => {
     const matchesSearch = !normalizedSearch || product.title.toLowerCase().includes(normalizedSearch) || product.description?.toLowerCase().includes(normalizedSearch) || (product.sellerName || product.seller_name || '').toLowerCase().includes(normalizedSearch);
     return matchesSearch;
   }).sort((a, b) => new Date(b.createdAt || b.created_at) - new Date(a.createdAt || a.created_at));
-  const visibleProducts = filteredProducts.slice(0, displayCount);
-  const hasMore = displayCount < filteredProducts.length;
+  const totalPages = Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE);
+  const visibleProducts = filteredProducts.slice(
+    (currentPage - 1) * PRODUCTS_PER_PAGE,
+    currentPage * PRODUCTS_PER_PAGE
+  );
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, Math.max(totalPages, 1)));
+  }, [totalPages]);
 
   const handleSearch = () => {
     if (searchQuery.trim()) {
@@ -415,7 +426,7 @@ return (
       <nav className="sticky top-0 z-40 backdrop-blur border-b border-slate-200 mb-6">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="hidden md:flex items-center justify-between h-16">
-            <div className="flex flex-col">
+            <div className="flex min-w-0 flex-1 flex-col">
               <div className="flex items-center gap-2">
                 <Button onClick={() => navigate('/')} className="bg-white text-[#172B12] border border-slate-200 hover:bg-[#ECF8E9]">Shop</Button>
                 <div className="relative">
@@ -466,12 +477,12 @@ return (
                 })}
               </div>
               
-              <div className="flex items-center gap-2 mt-3">
+              <div className="mt-3 flex w-full max-w-xl items-center gap-2">
                 <Input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search products..."
-                  className="w-64 rounded-full border border-slate-300 bg-[#F7FAF3] px-4 py-2 text-sm focus:border-[#2B6F38] focus:ring-2 focus:ring-[#2B6F38]/20"
+                  className="min-w-0 w-full rounded-full border border-slate-300 bg-[#F7FAF3] px-4 py-2 text-sm focus:border-[#2B6F38] focus:ring-2 focus:ring-[#2B6F38]/20"
                 />
               </div>
             </div>
@@ -484,21 +495,25 @@ return (
             </div>
           </div>
           
-           <div className="flex md:hidden items-center gap-2 py-2">
-             <button type="button" onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="p-2 text-[#172B12]">
-               {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
-             </button>
+           <div className="space-y-2 py-2 md:hidden">
+             <div className="flex items-center justify-between gap-2">
+               <button type="button" onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="p-2 text-[#172B12]">
+                 {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
+               </button>
+               <div className="flex items-center gap-2">
+                 <Button onClick={() => navigate('/')} className="bg-white text-[#172B12] border border-slate-200 hover:bg-[#ECF8E9]">Shop</Button>
+                 <Button onClick={() => setCartOpen(true)} className="bg-white text-[#172B12] border border-[#172B12] hover:bg-[#ECF8E9] relative">
+                   <ShoppingCart className="h-4 w-4 mr-2" />
+                   Cart ({cart.length})
+                 </Button>
+               </div>
+             </div>
              <Input
                value={searchQuery}
                onChange={(e) => setSearchQuery(e.target.value)}
                placeholder="Search products..."
-               className="flex-1 rounded-full border border-slate-300 bg-[#F7FAF3] px-4 py-2 text-sm focus:border-[#2B6F38] focus:ring-2 focus:ring-[#2B6F38]/20"
+               className="w-full rounded-full border border-slate-300 bg-[#F7FAF3] px-4 py-2 text-sm focus:border-[#2B6F38] focus:ring-2 focus:ring-[#2B6F38]/20"
              />
-             <Button onClick={() => navigate('/')} className="bg-white text-[#172B12] border border-slate-200 hover:bg-[#ECF8E9]">Shop</Button>
-             <Button onClick={() => setCartOpen(true)} className="bg-white text-[#172B12] border border-[#172B12] hover:bg-[#ECF8E9] relative">
-               <ShoppingCart className="h-4 w-4 mr-2" />
-               Cart ({cart.length})
-             </Button>
            </div>
            
            {mobileMenuOpen && (
@@ -544,24 +559,33 @@ return (
             </Card>
           ) : (
             <>
-              <div className="flex flex-wrap gap-4 justify-center">
-                {visibleProducts.map((product) => (
-                  <div key={product.id} className="flex-1 min-w-[160px] max-w-[220px]">
-                    <ProductCard
-                      product={product}
-                      getImageUrl={getImageUrl}
-                      onAddToCart={addToCart}
-                      onBuyNow={handleOpenPurchase}
-                    />
-                  </div>
-                ))}
-              </div>
+              <ScrollableProductGrid
+                key={currentPage}
+                products={visibleProducts}
+                getImageUrl={getImageUrl}
+                onAddToCart={addToCart}
+                onBuyNow={handleOpenPurchase}
+                label="Products"
+              />
 
-              {hasMore && (
-                <div className="flex justify-center pt-6">
-                  <Button onClick={() => setDisplayCount(prev => prev + PRODUCTS_PER_PAGE)} className="bg-[#172B12] text-white hover:bg-[#0f2409] px-8 shadow-sm">
-                    <svg className="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" /></svg>
-                    See more ({filteredProducts.length - displayCount} remaining)
+              {totalPages > 1 && (
+                <div className="flex items-center justify-center gap-4 pt-6">
+                  <Button
+                    variant="outline"
+                    disabled={currentPage === 1}
+                    onClick={() => setCurrentPage((page) => page - 1)}
+                  >
+                    Previous page
+                  </Button>
+                  <span className="text-sm text-[#4B5A45]">
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <Button
+                    variant="outline"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setCurrentPage((page) => page + 1)}
+                  >
+                    Next page
                   </Button>
                 </div>
               )}

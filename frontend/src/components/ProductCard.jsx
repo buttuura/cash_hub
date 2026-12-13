@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ShoppingCart } from 'lucide-react';
@@ -7,9 +7,16 @@ import { ChevronLeft, ChevronRight, Phone, MessageCircle } from 'lucide-react';
 import ProductShareButton from './ProductShareButton';
 import VerifiedMemberName from './VerifiedMemberName';
 import { getProductThumbnailUrl } from '../utils/productImage';
+import { saveProductReturnPosition } from '../lib/productReturnPosition';
 
 function ProductCard({ product, onAddToCart, onBuyNow, getImageUrl }) {
   const [currentImgIndex, setCurrentImgIndex] = useState(0);
+  const location = useLocation();
+
+  const handleProductClick = (event) => {
+    if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    saveProductReturnPosition(location, product.id, event.currentTarget);
+  };
 
   const allImages = [];
   if (product.image_urls && product.image_urls.length > 0) {
@@ -36,8 +43,8 @@ function ProductCard({ product, onAddToCart, onBuyNow, getImageUrl }) {
   };
 
   return (
-      <Card className="group relative overflow-hidden border border-slate-200 bg-white shadow-sm transition-shadow duration-300 hover:shadow-md">
-        <Link to={`/product/${product.id}`} className="block">
+      <Card data-product-return-id={String(product.id)} className="group relative overflow-hidden border border-slate-200 bg-white shadow-sm transition-shadow duration-300 hover:shadow-md">
+        <Link to={`/product/${product.id}`} onClick={handleProductClick} className="block">
         {allImages.length > 0 ? (
           <div className="relative overflow-hidden rounded-t-xl bg-slate-50">
             <img
@@ -96,7 +103,7 @@ function ProductCard({ product, onAddToCart, onBuyNow, getImageUrl }) {
         </Link>
         <ProductShareButton product={product} className="absolute right-2 top-2 z-10" />
         <div className="p-3">
-          <Link to={`/product/${product.id}`} className="block">
+          <Link to={`/product/${product.id}`} onClick={handleProductClick} className="block">
             <p className="line-clamp-2 text-xs font-semibold leading-4 text-[#172B12] mb-1">{product.title}</p>
             {product.description && (
               <p className="line-clamp-2 text-xs text-[#4B5A45] mb-2">{product.description}</p>

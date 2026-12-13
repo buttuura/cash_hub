@@ -262,3 +262,5 @@ credentials.json
 *.key
 .credentials
 .env.local
+n.pytest_cache/npycache/
+backend/.pytest_cache/

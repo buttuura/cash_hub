@@ -265,6 +265,10 @@ html.dark nav {
   background-color: #202522 !important;
 }
 
+html nav.shop-marketplace-nav {
+  background: transparent !important;
+}
+
 .dialog-viewport-fit {
   max-height: calc(100dvh - max(env(safe-area-inset-top), 1rem) - max(env(safe-area-inset-bottom), 1rem));
   overflow-y: auto;

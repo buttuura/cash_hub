@@ -3,7 +3,7 @@ services:
     name: class-one-api
     runtime: python
     buildCommand: |
-      cd frontend && yarn install && REACT_APP_BACKEND_URL=https://cash-hub.onrender.com yarn build &&
+      cd frontend && yarn install && REACT_APP_BACKEND_URL=https://api.c1group.site yarn build &&
       mkdir -p ../backend/static &&
       cp -r build/* ../backend/static/ &&
       cd ../backend && pip install -r requirements.txt
@@ -32,7 +32,7 @@ services:
       - key: GOOGLE_CLIENT_ID
         value: "107913506020948964345"
       - key: CORS_ORIGINS
-        value: "http://localhost:3000,http://localhost,https://localhost,https://cash-hub.onrender.com,https://cash-hub-api.onrender.com,https://c1group.site"
+        value: "http://localhost:3000,http://localhost,https://localhost,https://c1group.site"
       - key: CLOUDINARY_URL
         sync: false
       - key: VAPID_PUBLIC_KEY

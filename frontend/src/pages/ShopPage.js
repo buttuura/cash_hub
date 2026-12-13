@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Capacitor } from '@capacitor/core';
 import axios from 'axios';
 import { renderMatches, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -10,8 +9,8 @@ import { Textarea } from '../components/ui/textarea';
 import { Label } from '../components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
 import { Toaster, toast } from 'sonner';
-import { ShoppingCart, FastForward, Cpu, Sparkles, ShoppingBag, HardHat, PenTool, Shirt, HeartPulse, Home, BookOpen, Dumbbell, Gamepad2, Briefcase, Menu, X, Search, Phone, MessageCircle, Download, Users, Store, Crown, ArrowRight } from 'lucide-react';
-import ProductCard from '../components/ProductCard';
+import { ShoppingCart, FastForward, Cpu, Sparkles, ShoppingBag, HardHat, PenTool, Shirt, HeartPulse, Home, BookOpen, Dumbbell, Gamepad2, Briefcase, Menu, X, Search, Phone, MessageCircle, Users, Store, Crown, ArrowRight } from 'lucide-react';
+import ScrollableProductGrid from '../components/ScrollableProductGrid';
 import ProductShareButton from '../components/ProductShareButton';
 import { OFFICERS } from '../data/officers';
 import { resolveImageUrl } from '../lib/utils';
@@ -19,6 +18,7 @@ import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
 import CheckoutAccountChoice from '../components/CheckoutAccountChoice';
 import { getProductThumbnailUrl } from '../utils/productImage';
+import { saveProductReturnPosition } from '../lib/productReturnPosition';
 
 const ICON_MAP = {
   'food': ShoppingBag,
@@ -34,6 +34,8 @@ const ICON_MAP = {
   'services': Briefcase,
   'default': Sparkles,
 };
+
+const PRODUCTS_PER_PAGE = 50;
 
 const DEFAULT_CATEGORIES = [
   {
@@ -145,7 +147,6 @@ const extractPersonName = (label) => {
 };
 
 const ShopPage = () => {
-  const showAndroidAppDownload = !Capacitor.isNativePlatform();
   const navigate = useNavigate();
   const location = useLocation();
   const { user, isAuthenticated, isAdmin, isSeller } = useAuth();
@@ -157,6 +158,7 @@ const ShopPage = () => {
       ? cachedProducts.filter((product) => product?.status === 'approved')
       : DEFAULT_PRODUCTS;
   });
+  const [recentProductsPage, setRecentProductsPage] = useState(1);
   const [orders, setOrders] = useState([]);
   const [addCategoryOpen, setAddCategoryOpen] = useState(false);
   const [quickLoanOpen, setQuickLoanOpen] = useState(false);
@@ -199,7 +201,7 @@ const ShopPage = () => {
   const [validOfficerCodes, setValidOfficerCodes] = useState([]);
   const [loanRequestSubmitted, setLoanRequestSubmitted] = useState(false);
   const [loanTermsAccepted, setLoanTermsAccepted] = useState(false);
-  const [heroPosterUrls, setHeroPosterUrls] = useState(['/hero_bg_img.jpeg']);
+  const [heroPosters, setHeroPosters] = useState([{ image_url: '/hero_bg_img.jpeg', eyebrow: '', title: '', description: '' }]);
   const [heroPosterIndex, setHeroPosterIndex] = useState(0);
   const shopNavRef = useRef(null);
   const loanPreviewUrlsRef = useRef(new Set());
@@ -257,10 +259,23 @@ const ShopPage = () => {
     axios.get(`${API_URL}/api/shop/hero-poster`)
       .then((response) => {
         if (!cancelled) {
+          const slides = Array.isArray(response.data?.slides)
+            ? response.data.slides.filter((slide) => slide && typeof slide.image_url === 'string' && slide.image_url.trim())
+            : [];
           const imageUrls = Array.isArray(response.data?.image_urls)
             ? response.data.image_urls.filter((url) => typeof url === 'string' && url.trim())
             : [];
-          setHeroPosterUrls(imageUrls.length ? imageUrls : [response.data?.image_url || '/hero_bg_img.jpeg']);
+          const posters = slides.length
+            ? slides.map((slide) => ({
+              image_url: slide.image_url,
+              eyebrow: typeof slide.eyebrow === 'string' ? slide.eyebrow : '',
+              title: typeof slide.title === 'string' ? slide.title : '',
+              description: typeof slide.description === 'string' ? slide.description : '',
+            }))
+            : imageUrls.map((image_url) => ({ image_url, eyebrow: '', title: '', description: '' }));
+          setHeroPosters(posters.length
+            ? posters
+            : [{ image_url: response.data?.image_url || '/hero_bg_img.jpeg', eyebrow: '', title: '', description: '' }]);
           setHeroPosterIndex(0);
         }
       })
@@ -268,12 +283,12 @@ const ShopPage = () => {
     return () => { cancelled = true; };
   }, []);
   useEffect(() => {
-    if (heroPosterUrls.length < 2) return undefined;
+    if (heroPosters.length < 2) return undefined;
     const intervalId = window.setInterval(() => {
-      setHeroPosterIndex((currentIndex) => (currentIndex + 1) % heroPosterUrls.length);
+      setHeroPosterIndex((currentIndex) => (currentIndex + 1) % heroPosters.length);
     }, 5000);
     return () => window.clearInterval(intervalId);
-  }, [heroPosterUrls]);
+  }, [heroPosters]);
   const [loanRequestData, setLoanRequestData] = useState(null);
   const [purchaseProduct, setPurchaseProduct] = useState(null);
   const [cart, setCart] = useState(() => {
@@ -767,7 +782,17 @@ const ShopPage = () => {
     }),
     [products]
   );
-  const recentProducts = sortedProducts.slice(0, 100);
+  const recentProductsPageCount = Math.ceil(sortedProducts.length / PRODUCTS_PER_PAGE);
+  const recentProducts = sortedProducts.slice(
+    (recentProductsPage - 1) * PRODUCTS_PER_PAGE,
+    recentProductsPage * PRODUCTS_PER_PAGE
+  );
+  useEffect(() => {
+    setRecentProductsPage(1);
+  }, [sortedProducts]);
+  useEffect(() => {
+    setRecentProductsPage((page) => Math.min(page, Math.max(recentProductsPageCount, 1)));
+  }, [recentProductsPageCount]);
   const popularCategories = useMemo(
     () => categories
       .map((category) => ({
@@ -994,12 +1019,25 @@ const handleOpenPurchase = (product) => {
     setPurchaseOpen(true);
   };
 
+  const handleSearchSubmit = (event) => {
+    event.preventDefault();
+    const query = searchQuery.trim();
+    if (query) navigate(`/category/all?search=${encodeURIComponent(query)}`);
+  };
+
+  const handleOpenProduct = (product, event) => {
+    saveProductReturnPosition(location, product.id, event.currentTarget);
+    navigate(`/product/${product.id}`);
+  };
+
+  const activeHeroPoster = heroPosters[heroPosterIndex] || heroPosters[0];
+
   return (
     <div className="min-h-screen bg-transparent">
       <Toaster position="top-right" />
       
 {/* Top Navigation Bar */}
-        <nav ref={shopNavRef} className="sticky top-0 z-40 backdrop-blur border-b border-slate-200">
+        <nav ref={shopNavRef} className="shop-marketplace-nav sticky top-0 z-40 bg-transparent">
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             {/* Mobile top bar - search + cart on right, hamburger on left */}
             <div className="flex lg:hidden items-center gap-2 py-2">
@@ -1011,19 +1049,21 @@ const handleOpenPurchase = (product) => {
               >
                 {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
               </button>
-              <Input
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search products..."
-                className="flex-1 rounded-full border border-slate-300 bg-[#F7FAF3] px-4 py-2 text-sm focus:border-[#2B6F38] focus:ring-2 focus:ring-[#2B6F38]/20"
-              />
-              <Button
-                type="button"
-                onClick={() => { if (searchQuery.trim()) navigate(`/category/all?search=${encodeURIComponent(searchQuery.trim())}`); }}
-                className="bg-[#172B12] text-white hover:bg-[#0f2409] rounded-full px-3"
-              >
-                <Search className="h-4 w-4" />
-              </Button>
+              <form onSubmit={handleSearchSubmit} className="flex min-w-0 flex-1 items-center gap-2">
+                <Input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="Search products..."
+                  className="min-w-0 flex-1 rounded-full border border-slate-300 bg-[#F7FAF3] px-4 py-2 text-sm focus:border-[#2B6F38] focus:ring-2 focus:ring-[#2B6F38]/20"
+                />
+                <Button
+                  type="submit"
+                  className="bg-[#172B12] text-white hover:bg-[#0f2409] rounded-full px-3"
+                >
+                  <Search className="h-4 w-4" />
+                </Button>
+              </form>
               <Button
                 onClick={handleOpenCart}
                 className="bg-white text-[#172B12] border border-[#172B12] hover:bg-[#ECF8E9] relative"
@@ -1093,21 +1133,21 @@ const handleOpenPurchase = (product) => {
                </div>
                
 {/* Search bar below categories */}
-                <div className="flex items-center gap-2 mt-3">
+               <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 mt-3">
                   <Input
+                   type="search"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     placeholder="Search products, sellers, or descriptions"
                     className="w-64 rounded-full border border-slate-300 bg-[#F7FAF3] px-4 py-2 text-sm focus:border-[#2B6F38] focus:ring-2 focus:ring-[#2B6F38]/20"
                   />
                   <Button
-                    type="button"
-                    onClick={() => { if (searchQuery.trim()) navigate(`/category/all?search=${encodeURIComponent(searchQuery.trim())}`); }}
+                   type="submit"
                     className="bg-[#172B12] text-white hover:bg-[#0f2409] rounded-full px-4"
                   >
                     <Search className="h-4 w-4" />
                  </Button>
-               </div>
+               </form>
              </div>
              
              {/* Cart button - on the right for desktop */}
@@ -1153,26 +1193,39 @@ const handleOpenPurchase = (product) => {
          </div>
        </nav>
 
-      <div className="relative z-10 flex min-h-[calc(100svh-10rem)] w-full items-center overflow-visible bg-[#F5FBF2]">
-          {heroPosterUrls.map((imageUrl, index) => (
+      <div className="relative z-10 flex min-h-[calc(100svh-10rem)] w-full items-end overflow-visible bg-[#F5FBF2]">
+          {heroPosters.map((poster, index) => (
             <img
-              key={imageUrl}
-              src={imageUrl}
+              key={poster.image_url}
+              src={poster.image_url}
               alt=""
               aria-hidden="true"
-              className={`absolute inset-x-0 top-0 h-[calc(100%+9.5rem)] w-full object-cover transition-opacity duration-1000 ${index === heroPosterIndex ? 'opacity-100' : 'opacity-0'}`}
+              className={`absolute inset-x-0 -top-24 h-[calc(100%+15.5rem)] w-full object-cover transition-opacity duration-1000 lg:-top-28 lg:h-[calc(100%+16.5rem)] ${index === heroPosterIndex ? 'opacity-100' : 'opacity-0'}`}
             />
           ))}
-          <div className="absolute inset-x-0 top-0 h-[calc(100%+9.5rem)] bg-black/20" />
-          <div className="relative mx-auto w-full max-w-7xl space-y-8 px-4 py-16 sm:px-6 lg:px-8">
-            <div className="max-w-3xl space-y-6">
-              <p className="text-sm uppercase tracking-[0.3em] text-[#D8E4D3] font-semibold">Group marketplace</p>
-              <h1 className="text-5xl font-semibold tracking-tight text-white drop-shadow-lg">Buy, sell and access fast member loans in one place.</h1>
-              <p className="text-base leading-8 text-white drop-shadow-md">
-                Discover trusted seller listings from our community, place purchase requests, or request a quick loan when cash is needed fast.
-              </p>
+          <div className="absolute inset-x-0 -top-24 h-[calc(100%+15.5rem)] bg-black/20 lg:-top-28 lg:h-[calc(100%+16.5rem)]" />
+          {(activeHeroPoster?.eyebrow || activeHeroPoster?.title || activeHeroPoster?.description) && (
+            <div className="pointer-events-none absolute inset-x-4 top-20 z-10 mx-auto max-w-7xl text-left text-white sm:inset-x-8 sm:top-24 lg:inset-x-10 lg:top-28">
+              <div className="max-w-2xl space-y-2">
+                {activeHeroPoster.eyebrow && (
+                  <p className="text-xs font-bold uppercase tracking-[0.18em] text-lime-100 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] sm:text-sm">
+                    {activeHeroPoster.eyebrow}
+                  </p>
+                )}
+                {activeHeroPoster.title && (
+                  <h1 className="text-xl font-extrabold leading-tight tracking-tight drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] sm:text-3xl lg:text-4xl">
+                    {activeHeroPoster.title}
+                  </h1>
+                )}
+                {activeHeroPoster.description && (
+                  <p className="max-w-xl text-sm font-medium leading-5 drop-shadow-[0_1px_5px_rgba(0,0,0,0.9)] sm:text-base sm:leading-6">
+                    {activeHeroPoster.description}
+                  </p>
+                )}
+              </div>
             </div>
-
+          )}
+          <div className="relative mx-auto w-full max-w-7xl space-y-8 px-4 pt-16 pb-8 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center justify-center gap-5">
               <Button
                 onClick={() => navigate(isAuthenticated ? '/dashboard' : '/login')}
@@ -1187,16 +1240,6 @@ const handleOpenPurchase = (product) => {
                 <FastForward className="mr-2 h-5 w-5" />
                 Quick Loan
               </Button>
-              {showAndroidAppDownload && (
-                <a
-                  href="/downloads/c1sGroup.apk"
-                  download="c1sGroup.apk"
-                  className="inline-flex h-auto w-fit items-center rounded-full border border-white/80 bg-white/95 px-5 py-3 text-lg font-semibold text-[#172B12] shadow-sm transition-colors hover:bg-white"
-                >
-                  <Download className="mr-2 h-5 w-5" aria-hidden="true" />
-                  Download Android App
-                </a>
-              )}
             </div>
           </div>
           <div className="pointer-events-none absolute right-6 top-6 hidden h-32 w-32 rounded-full bg-[#D8E4D3]/60 blur-2xl md:block" />
@@ -1270,10 +1313,10 @@ const handleOpenPurchase = (product) => {
 {categoryProducts.slice(0, 6).map((product) => {
                                 const displayImage = product.image_urls?.[0] || product.image_url;
                                 return (
-                                  <div key={product.id} className="relative w-44 shrink-0">
+                                  <div key={product.id} data-product-return-id={String(product.id)} className="relative w-44 shrink-0">
                                     <button
                                       type="button"
-                                      onClick={() => navigate(`/product/${product.id}`)}
+                                      onClick={(event) => handleOpenProduct(product, event)}
                                       className={`w-full rounded-2xl border border-slate-200 ${index === 0 ? 'bg-transparent' : 'bg-white'} text-left shadow-sm transition-all duration-200 hover:shadow-md hover:border-[#2B6F38]/50 group`}
                                     >
                                     {displayImage ? (
@@ -1436,33 +1479,43 @@ const handleOpenPurchase = (product) => {
             </Card>
 
             <section className="space-y-6">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-3xl font-semibold text-[#172B12]">New Products on Market</h2>
-              <p className="text-sm text-[#4B5A45]">
-                Latest products added by group members. Showing up to 100 most recent items.
-              </p>
-            </div>
-          </div>
-
-<div className="flex flex-wrap gap-4 justify-center">
-            {recentProducts.length === 0 ? (
-              <Card className="border border-slate-200 bg-white shadow-sm w-full max-w-3xl">
-                <CardContent className="p-6">
-                  <p className="text-sm text-[#4B5A45]">No products have been listed yet. Members can add products from their dashboard.</p>
-                </CardContent>
-              </Card>
-            ) : recentProducts.map((product) => (
-              <div key={product.id} className="flex-1 min-w-[160px] max-w-[220px]">
-                <ProductCard
-                  product={product}
+              {recentProducts.length === 0 ? (
+                <Card className="border border-slate-200 bg-white shadow-sm w-full max-w-3xl">
+                  <CardContent className="p-6">
+                    <p className="text-sm text-[#4B5A45]">No products have been listed yet. Members can add products from their dashboard.</p>
+                  </CardContent>
+                </Card>
+              ) : (
+                <ScrollableProductGrid
+                  key={recentProductsPage}
+                  products={recentProducts}
                   getImageUrl={getImageUrl}
                   onAddToCart={addToCart}
                   onBuyNow={handleOpenPurchase}
+                  label="Recent products"
                 />
-              </div>
-            ))}
-          </div>
+              )}
+              {recentProductsPageCount > 1 && (
+                <div className="flex items-center justify-center gap-4">
+                  <Button
+                    variant="outline"
+                    disabled={recentProductsPage === 1}
+                    onClick={() => setRecentProductsPage((page) => page - 1)}
+                  >
+                    Previous page
+                  </Button>
+                  <span className="text-sm text-[#4B5A45]">
+                    Page {recentProductsPage} of {recentProductsPageCount}
+                  </span>
+                  <Button
+                    variant="outline"
+                    disabled={recentProductsPage >= recentProductsPageCount}
+                    onClick={() => setRecentProductsPage((page) => page + 1)}
+                  >
+                    Next page
+                  </Button>
+                </div>
+              )}
         </section>
       </div>
 

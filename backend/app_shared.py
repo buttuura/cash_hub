@@ -169,6 +169,9 @@ class AnnouncementMessage(BaseModel):
 
 class HeroPosterUpdate(BaseModel):
     image_url: str = Field(..., min_length=1, max_length=2048)
+    eyebrow: str = Field(default='', max_length=60)
+    title: str = Field(default='', max_length=120)
+    description: str = Field(default='', max_length=300)
 
 class DepositRequest(BaseModel):
     amount: float
@@ -1064,13 +1067,43 @@ async def send_email_otp(email: str, temp_password: str) -> bool:
         logger.warning(f'Email send failed: {e}')
         return False
 
-def get_shop_hero_poster_urls(poster: Optional[dict]) -> list[str]:
+def get_shop_hero_posters(poster: Optional[dict]) -> list[dict]:
     if not poster:
         return []
+
+    saved_slides = poster.get('slides')
+    if isinstance(saved_slides, list):
+        slides = []
+        for slide in saved_slides:
+            if not isinstance(slide, dict):
+                continue
+            image_url = slide.get('image_url')
+            if isinstance(image_url, str) and image_url.strip():
+                slides.append({
+                    'image_url': image_url,
+                    'eyebrow': slide.get('eyebrow') if isinstance(slide.get('eyebrow'), str) else '',
+                    'title': slide.get('title') if isinstance(slide.get('title'), str) else '',
+                    'description': slide.get('description') if isinstance(slide.get('description'), str) else '',
+                })
+        if slides:
+            return slides
+
     if isinstance(poster.get('image_urls'), list):
-        return [url for url in poster['image_urls'] if isinstance(url, str) and url.strip()]
+        return [
+            {'image_url': url, 'eyebrow': '', 'title': '', 'description': ''}
+            for url in poster['image_urls']
+            if isinstance(url, str) and url.strip()
+        ]
+    if isinstance(saved_slides, list):
+        return []
     legacy_url = poster.get('image_url')
-    return [legacy_url] if isinstance(legacy_url, str) and legacy_url.strip() else []
+    return [{'image_url': legacy_url, 'eyebrow': '', 'title': '', 'description': ''}] if (
+        isinstance(legacy_url, str) and legacy_url.strip()
+    ) else []
+
+
+def get_shop_hero_poster_urls(poster: Optional[dict]) -> list[str]:
+    return [slide['image_url'] for slide in get_shop_hero_posters(poster)]
 
 class BatchProjectDelete(BaseModel):
     ids: List[str]
