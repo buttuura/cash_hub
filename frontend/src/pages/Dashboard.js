@@ -5,6 +5,8 @@ import axios from 'axios';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '../components/ui/table';
 import { Button } from '../components/ui/button';
+import AppBackButton from '../components/AppBackButton';
+import { prepareImageForUpload } from '../utils/productImage';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
@@ -1038,8 +1040,9 @@ useEffect(() => {
       const headers = getAuthHeaders();
       let savedPosters = shopHeroPosters.filter((poster) => poster.image_url !== '/hero_bg_img.jpeg');
       for (const draft of draftsToUpload) {
+        const preparedFile = await prepareImageForUpload(draft.file);
         const formData = new FormData();
-        formData.append('file', draft.file);
+        formData.append('file', preparedFile);
         const uploadResponse = await axios.post(`${API_URL}/api/uploads`, formData, { headers });
         const imageUrl = uploadResponse.data?.url;
         if (!imageUrl) throw new Error('Image upload did not return a URL');
@@ -2078,6 +2081,7 @@ return (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex h-16 items-center justify-between gap-2">
             <div className="dashboard-brand flex min-w-9 shrink-0 items-center gap-2">
+              <AppBackButton onBack={() => setActiveTab('overview')} iconOnly className="shrink-0" />
               <img 
                 src="/logo.png" 
                 alt="Class One Logo"
@@ -4457,7 +4461,7 @@ return (
               <Card className="bg-[#347242]/5 border border-[#347242]/20">
                 <CardContent className="p-4 text-center">
                   <PiggyBank className="w-8 h-8 text-[#347242] mx-auto mb-2" />
-                  <p className="text-sm text-[#5C665D]">Monthly Savings</p>
+                  <p className="text-sm text-[#5C665D]">Monthly Deposit</p>
                   <p className="font-bold text-[#1E231F]">{formatCurrency(rules?.monthly_savings)}</p>
                 </CardContent>
               </Card>
@@ -5797,7 +5801,7 @@ return (
               <Card className="bg-[#347242]/5 border border-[#347242]/20">
                 <CardContent className="p-4 text-center">
                   <PiggyBank className="w-8 h-8 text-[#347242] mx-auto mb-2" />
-                  <p className="text-sm text-[#5C665D]">Monthly Savings</p>
+                  <p className="text-sm text-[#5C665D]">Monthly Deposit</p>
                   <p className="font-bold text-[#1E231F]">{formatCurrency(rules?.monthly_savings)}</p>
                 </CardContent>
               </Card>
@@ -6413,7 +6417,10 @@ return (
             {activeAdminPage === 'active-loans' && (
               <div id="active-loans" className="w-full">
                 <div className="space-y-3">
-                  {loans.filter(l => l.status === 'approved' && !l.repaid).map((l) => (
+                  <p className="text-sm text-[#5C665D]">
+                    Quick-loan repayments appear under Pending Deposits after the member submits them.
+                  </p>
+                  {loans.filter(l => l.status === 'approved' && !l.repaid && !l.is_quick_loan).map((l) => (
                     <div key={l.id} className="flex items-center justify-between p-4 bg-[#FAFAF8] rounded-xl">
                       <div>
                         <p className="font-medium text-[#1E231F]">{l.user_name}</p>
@@ -6436,7 +6443,7 @@ return (
                       </div>
                     </div>
                   ))}
-                  {loans.filter(l => l.status === 'approved' && !l.repaid).length === 0 && (
+                  {loans.filter(l => l.status === 'approved' && !l.repaid && !l.is_quick_loan).length === 0 && (
                     <p className="text-center text-[#5C665D] py-4">No active loans</p>
                   )}
                 </div>

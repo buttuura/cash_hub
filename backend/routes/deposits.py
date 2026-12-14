@@ -26,8 +26,8 @@ async def batch_delete_deposits(data: BatchOrderDelete, user: dict = Depends(req
         if not deposit:
             errors.append({"id": deposit_id, "error": "Deposit not found"})
             continue
-        if deposit.get("status") == "approved" and deposit.get("deposit_type") == "quick_loan_payment":
-            errors.append({"id": deposit_id, "error": "Approved quick loan repayments cannot be deleted"})
+        if deposit.get("status") == "approved" and deposit.get("deposit_type") in ["quick_loan_payment", "loan_payment", "interest_payment"]:
+            errors.append({"id": deposit_id, "error": "Approved loan repayments cannot be deleted"})
             continue
         # If approved, reverse balance changes
         if deposit.get("status") == "approved":
@@ -36,24 +36,20 @@ async def batch_delete_deposits(data: BatchOrderDelete, user: dict = Depends(req
                     {"_id": ObjectId(deposit["user_id"])},
                     {"$inc": {"development_fund": -deposit["amount"]}}
                 )
-            elif deposit.get("deposit_type") in ["loan_payment", "interest_payment"]:
-                pass  # Loan payments and interest are not reversible
             else:  # savings
                 # Reverse only what was actually applied at approval time
-                if deposit.get("late_fee_applied", False):
-                    late_fee_amount = deposit.get("late_fee", 0)
-                    await db.users.update_one(
-                        {"_id": ObjectId(deposit["user_id"])},
-                        {"$inc": {
-                            "total_savings": -(deposit["amount"] - late_fee_amount),
-                            "total_late_fees": -late_fee_amount
-                        }}
-                    )
-                else:
-                    await db.users.update_one(
-                        {"_id": ObjectId(deposit["user_id"])},
-                        {"$inc": {"total_savings": -deposit["amount"]}}
-                    )
+                late_fee_amount = deposit.get("late_fee_amount", deposit.get("late_fee", 0)) if deposit.get("late_fee_applied", False) else 0
+                development_fee_amount = deposit.get("development_fee_amount", 0) or 0
+                savings_amount = max(0, deposit["amount"] - late_fee_amount - development_fee_amount)
+                balance_updates = {"total_savings": -savings_amount}
+                if late_fee_amount:
+                    balance_updates["total_late_fees"] = -late_fee_amount
+                if development_fee_amount:
+                    balance_updates["development_fund"] = -development_fee_amount
+                await db.users.update_one(
+                    {"_id": ObjectId(deposit["user_id"])},
+                    {"$inc": balance_updates}
+                )
         result = await db.deposits.delete_one({"_id": oid})
         if result.deleted_count > 0:
             deleted_ids.append(deposit_id)
@@ -86,25 +82,33 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
         raise HTTPException(status_code=400, detail="Invalid deposit type")
     
     # Calculate late fee if applicable
-    today = datetime.now(timezone.utc)
+    today = datetime.now(UGANDA_TIMEZONE)
     day_of_month = today.day
     late_fee = 0
     num_slots = target_user.get("max_guarantees", MAX_GUARANTEES_PER_MEMBER)
+    premium_savings_rule = (
+        target_user.get("membership_type") == "premium"
+        and target_user.get("role") not in ["super_admin", "treasurer"]
+    )
     
     if deposit_type == "savings":
-        # Non-premium members may save any amount with a minimum of 500 UGX.
-        if target_user.get("membership_type") != "premium":
-            minimum_required = 500
-        else:
-            minimum_required = MONTHLY_SAVINGS * num_slots
+        if premium_savings_rule and day_of_month > 20:
+            raise HTTPException(
+                status_code=400,
+                detail="Premium monthly savings are converted to an automatic loan after the 20th; submit a loan payment to clear it.",
+            )
+        minimum_required = (
+            get_premium_savings_due(day_of_month, num_slots)
+            if premium_savings_rule
+            else 500
+        )
 
         if deposit.amount < minimum_required:
             raise HTTPException(status_code=400, detail=f"Minimum savings amount is UGX {minimum_required:,}")
         
-        # Get member's slots (max_guarantees) for late fee calculation
         if day_of_month > 10:
             late_fee = calculate_late_fee(day_of_month, num_slots)
-            if deposit.deduct_late_fee and deposit.amount < late_fee:
+            if not premium_savings_rule and deposit.deduct_late_fee and deposit.amount < late_fee:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Amount must be at least UGX {late_fee:,} to cover the late fee when deducting it from this deposit"
@@ -123,7 +127,8 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
         "amount": deposit.amount,
         "deposit_type": deposit_type,
         "late_fee": late_fee,
-        "deduct_late_fee": bool(deposit.deduct_late_fee),
+        "deduct_late_fee": bool(deposit.deduct_late_fee or (premium_savings_rule and late_fee > 0)),
+        "premium_savings_rule": premium_savings_rule,
         "description": deposit.description,
         "status": "pending",
         "month": today.strftime("%Y-%m"),
@@ -141,7 +146,7 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
             TransactionApproval(
                 transaction_id=deposit_doc["id"],
                 approved=True,
-                deduct_late_fee=deposit.deduct_late_fee,
+                deduct_late_fee=deposit_doc["deduct_late_fee"],
             ),
             user,
         )
@@ -212,8 +217,8 @@ async def delete_deposit(deposit_id: str, user: dict = Depends(get_current_user)
         if deposit.get("status") == "approved":
             raise HTTPException(status_code=403, detail="Approved deposits can only be deleted by Treasurer")
 
-    if deposit.get("status") == "approved" and deposit.get("deposit_type") == "quick_loan_payment":
-        raise HTTPException(status_code=400, detail="Approved quick loan repayments cannot be deleted")
+    if deposit.get("status") == "approved" and deposit.get("deposit_type") in ["quick_loan_payment", "loan_payment", "interest_payment"]:
+        raise HTTPException(status_code=400, detail="Approved loan repayments cannot be deleted")
     
     # If approved, reverse the balance changes
     if deposit.get("status") == "approved":
@@ -222,8 +227,8 @@ async def delete_deposit(deposit_id: str, user: dict = Depends(get_current_user)
                 {"_id": ObjectId(deposit["user_id"])},
                 {"$inc": {"development_fund": -deposit["amount"]}}
             )
-        else:
-            late_fee_amount = deposit.get("late_fee", 0) if deposit.get("late_fee_applied", False) else 0
+        elif deposit.get("deposit_type") == "savings":
+            late_fee_amount = deposit.get("late_fee_amount", deposit.get("late_fee", 0)) if deposit.get("late_fee_applied", False) else 0
             development_fee_amount = deposit.get("development_fee_amount", 0) or 0
             savings_amount = max(0, deposit["amount"] - late_fee_amount - development_fee_amount)
 

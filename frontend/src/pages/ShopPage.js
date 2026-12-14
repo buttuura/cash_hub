@@ -16,8 +16,9 @@ import { OFFICERS } from '../data/officers';
 import { resolveImageUrl } from '../lib/utils';
 import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
+import AppBackButton from '../components/AppBackButton';
 import CheckoutAccountChoice from '../components/CheckoutAccountChoice';
-import { getProductThumbnailUrl } from '../utils/productImage';
+import { getProductThumbnailUrl, prepareImagesForUpload } from '../utils/productImage';
 import { saveProductReturnPosition } from '../lib/productReturnPosition';
 
 const ICON_MAP = {
@@ -149,6 +150,7 @@ const extractPersonName = (label) => {
 const ShopPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const isSellerStore = Boolean(new URLSearchParams(location.search).get('seller'));
   const { user, isAuthenticated, isAdmin, isSeller } = useAuth();
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
   const [selectedCategory, setSelectedCategory] = useState('food');
@@ -973,10 +975,12 @@ const ShopPage = () => {
       formData.append('witness_1_name', witnessOneName.trim());
       formData.append('witness_2_name', witnessTwoName.trim());
       formData.append('members_confirmed', String(membersConfirmed));
-      collateralImages.forEach((image) => formData.append('collateral_images', image));
+      const preparedImages = await prepareImagesForUpload(collateralImages);
+      preparedImages.forEach((image) => formData.append('collateral_images', image));
     }
     if (loanIsGuaranteed) {
-      nationalIdImages.forEach(img => formData.append('national_id_images', img));
+      const preparedImages = await prepareImagesForUpload(nationalIdImages);
+      preparedImages.forEach((image) => formData.append('national_id_images', image));
     }
 
     const headers = isAuthenticated 
@@ -1041,6 +1045,7 @@ const handleOpenPurchase = (product) => {
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             {/* Mobile top bar - search + cart on right, hamburger on left */}
             <div className="flex lg:hidden items-center gap-2 py-2">
+              {isSellerStore && <AppBackButton fallbackPath="/" iconOnly className="shrink-0" />}
               <button
                 type="button"
                 ref={mobileMenuButtonRef}

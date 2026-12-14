@@ -1,6 +1,8 @@
 import React, { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from 'next-themes';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { Toaster } from 'sonner';
 import PullToRefresh from './components/PullToRefresh';
@@ -9,6 +11,7 @@ import NotificationSound from './components/NotificationSound';
 import './App.css';
 import { initPushNotifications } from './utils/pushNotifications';
 import { readProductReturnPosition, restoreProductReturnPosition } from './lib/productReturnPosition';
+import { getBackFallback, navigateBack } from './lib/navigation';
 
 const LoginPage = lazy(() => import('./pages/LoginPage'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage'));
@@ -167,12 +170,54 @@ function ProductReturnRestoration() {
   return null;
 }
 
+function NativeBackButtonHandler() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const navigateRef = React.useRef(navigate);
+  const fallbackRef = React.useRef(getBackFallback(location.pathname));
+
+  React.useEffect(() => {
+    navigateRef.current = navigate;
+    fallbackRef.current = getBackFallback(location.pathname);
+  }, [navigate, location.pathname]);
+
+  React.useEffect(() => {
+    if (Capacitor.getPlatform() !== 'android') return undefined;
+
+    let active = true;
+    let listener;
+    CapacitorApp.addListener('backButton', () => {
+      if (!navigateBack(navigateRef.current, fallbackRef.current)) {
+        CapacitorApp.minimizeApp().catch((error) => {
+          console.error('Unable to minimize the app:', error);
+        });
+      }
+    }).then((registeredListener) => {
+      if (active) {
+        listener = registeredListener;
+      } else {
+        registeredListener.remove();
+      }
+    }).catch((error) => {
+      console.error('Unable to register the native back button:', error);
+    });
+
+    return () => {
+      active = false;
+      listener?.remove();
+    };
+  }, []);
+
+  return null;
+}
+
 function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
         <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false} storageKey="cashhub-theme">
           <ProductReturnRestoration />
+          <NativeBackButtonHandler />
           <NotificationSound />
           <PushHandler />
           <PullToRefresh>

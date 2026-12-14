@@ -500,7 +500,17 @@ async def get_my_quick_loans(user: dict = Depends(get_current_user)):
 
 @api_router.post("/quick-loans/approve")
 async def approve_quick_loan(approval: TransactionApproval, user: dict = Depends(require_treasurer)):
-    quick_loan = await db.quick_loans.find_one({"_id": ObjectId(approval.transaction_id)})
+    transaction_id = approval.transaction_id.strip()
+    has_object_id = ObjectId.is_valid(transaction_id)
+    if has_object_id:
+        quick_loan = await db.quick_loans.find_one({"_id": ObjectId(transaction_id)})
+    else:
+        quick_loan = None
+
+    if not quick_loan:
+        quick_loan = await db.quick_loans.find_one({"_id": transaction_id})
+    if not quick_loan:
+        quick_loan = await db.quick_loans.find_one({"id": transaction_id})
     if not quick_loan:
         raise HTTPException(status_code=404, detail="Quick loan request not found")
 
@@ -508,8 +518,8 @@ async def approve_quick_loan(approval: TransactionApproval, user: dict = Depends
         raise HTTPException(status_code=400, detail="Quick loan request has already been processed")
 
     new_status = "approved" if approval.approved else "rejected"
-    await db.quick_loans.update_one(
-        {"_id": ObjectId(approval.transaction_id)},
+    result = await db.quick_loans.update_one(
+        {"_id": quick_loan["_id"], "status": "pending_treasurer"},
         {"$set": {
             "status": new_status,
             "approved_at": datetime.now(timezone.utc).isoformat(),
@@ -517,10 +527,13 @@ async def approve_quick_loan(approval: TransactionApproval, user: dict = Depends
             "notes": approval.notes,
         }}
     )
-    await stop_pending_transaction_notification_repeats(approval.transaction_id)
+    if result.matched_count == 0:
+        raise HTTPException(status_code=400, detail="Quick loan request has already been processed")
+
+    await stop_pending_transaction_notification_repeats(transaction_id)
     if quick_loan.get("user_id"):
         await send_push_to_users([quick_loan["user_id"]], {
-            "id": f"quick-loan-status-{approval.transaction_id}",
+            "id": f"quick-loan-status-{transaction_id}",
             "type": "transaction_update",
             "title": f"Quick loan {new_status}",
             "body": f"Your quick loan request was {new_status}.",
@@ -878,10 +891,11 @@ async def approve_loan(approval: TransactionApproval, user: dict = Depends(requi
         update_data["due_date"] = due_date.isoformat()
         update_data["last_interest_accrual_at"] = datetime.now(timezone.utc).isoformat()
         update_data["outstanding_balance"] = loan["amount"] * (1 + LOAN_INTEREST_NORMAL)
-        await db.users.update_one(
-            {"_id": ObjectId(loan["guarantor_id"])},
-            {"$inc": {"guarantees_given": 1}}
-        )
+        if loan.get("guarantor_id"):
+            await db.users.update_one(
+                {"_id": ObjectId(loan["guarantor_id"])},
+                {"$inc": {"guarantees_given": 1}}
+            )
     
     await db.loans.update_one(
         {"_id": ObjectId(approval.transaction_id)},
@@ -902,6 +916,11 @@ async def approve_loan(approval: TransactionApproval, user: dict = Depends(requi
 
 @api_router.post("/loans/{loan_id}/repay")
 async def repay_loan(loan_id: str, amount: float, user: dict = Depends(require_admin)):
+    if not ObjectId.is_valid(loan_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid standard loan ID. Quick-loan repayments must be submitted by the borrower or guarantor and approved from Pending Deposits.",
+        )
     loan = await db.loans.find_one({"_id": ObjectId(loan_id)})
     if not loan:
         raise HTTPException(status_code=404, detail="Loan not found")
@@ -934,10 +953,12 @@ async def repay_loan(loan_id: str, amount: float, user: dict = Depends(require_a
     
     # Decrement guarantor's guarantee count if fully repaid
     if new_balance <= 0:
-        await db.users.update_one(
-            {"_id": ObjectId(loan["guarantor_id"])},
-            {"$inc": {"guarantees_given": -1}}
-        )
+        await credit_auto_loan_contribution(loan)
+        if loan.get("guarantor_id"):
+            await db.users.update_one(
+                {"_id": ObjectId(loan["guarantor_id"])},
+                {"$inc": {"guarantees_given": -1}}
+            )
 
     await send_push_to_users([loan["user_id"]], {
         "id": f"loan-repayment-{loan_id}-{uuid4().hex}",

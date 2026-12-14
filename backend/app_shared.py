@@ -34,7 +34,7 @@ from datetime import datetime, timezone, timedelta
 import anyio
 import cloudinary
 import cloudinary.uploader
-from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pywebpush import webpush, WebPushException
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 import firebase_admin
@@ -87,6 +87,7 @@ VAPID_PRIVATE_KEY = os.environ.get('VAPID_PRIVATE_KEY')
 VAPID_CLAIMS_EMAIL = os.environ.get('VAPID_CLAIMS_EMAIL', 'mailto:admin@c1group.site')
 if not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
     logger.warning('VAPID keys are not configured; background Web Push notifications are disabled.')
+UGANDA_TIMEZONE = timezone(timedelta(hours=3))
 MONTHLY_SAVINGS = 52000
 DEVELOPMENT_FEE = 3000
 LATE_FEE_PER_POSITION = 3000
@@ -659,67 +660,62 @@ def compress_image_upload(upload_file: UploadFile) -> int:
     file_obj.seek(0, os.SEEK_END)
     original_size = file_obj.tell()
     file_obj.seek(0)
-    if original_size <= MAX_IMAGE_UPLOAD_BYTES:
-        return original_size
     filename = upload_file.filename or ''
     content_type = (upload_file.content_type or '').lower()
     image_extensions = {'.bmp', '.gif', '.jpeg', '.jpg', '.png', '.tif', '.tiff', '.webp'}
     if not content_type.startswith('image/') and Path(filename).suffix.lower() not in image_extensions:
         return original_size
-    frames = []
-    converted_frames = []
-    resized_frames = []
+
     output = None
+    image = None
+    resized = None
     try:
         with Image.open(file_obj) as source:
-            is_animated = getattr(source, 'n_frames', 1) > 1
-            loop = source.info.get('loop', 0)
-            frames = []
-            durations = []
-            has_alpha = False
-            for frame in ImageSequence.Iterator(source):
-                frame_image = ImageOps.exif_transpose(frame.copy())
-                has_alpha = has_alpha or 'A' in frame_image.getbands() or 'transparency' in frame.info
-                frames.append(frame_image)
-                durations.append(frame.info.get('duration', source.info.get('duration', 100)))
-        if not frames:
-            raise HTTPException(status_code=400, detail='The selected image could not be read')
-        color_mode = 'RGBA' if has_alpha else 'RGB'
-        converted_frames = [frame.convert(color_mode) for frame in frames]
-        for frame in frames:
-            frame.close()
-        frames = []
-        for max_edge in (2400, 1800, 1400, 1100, 900, 700, 550, 420, 320, 240, 180, 128):
-            resized_frames = []
-            for frame in converted_frames:
-                resized = frame.copy()
-                resized.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
-                resized_frames.append(resized)
-            try:
-                for quality in (82, 72, 62, 52, 42, 32):
-                    output = NamedBytesIO(b'', 'compressed.webp')
-                    save_options = {'format': 'WEBP', 'quality': quality, 'method': 5}
-                    if is_animated:
-                        save_options.update({'save_all': True, 'append_images': resized_frames[1:], 'duration': durations, 'loop': loop})
-                    resized_frames[0].save(output, **save_options)
-                    compressed_size = output.tell()
-                    if compressed_size <= MAX_IMAGE_UPLOAD_BYTES:
-                        compressed_filename = f"{Path(filename).stem or 'image'}.webp"
-                        output.name = compressed_filename
-                        output.seek(0)
-                        upload_file.file = output
-                        upload_file.filename = compressed_filename
-                        upload_file.headers['content-type'] = 'image/webp'
-                        file_obj.close()
-                        logger.info('Compressed image %s from %s to %s bytes', filename, original_size, compressed_size)
-                        output = None
-                        return compressed_size
-                    output.close()
+            if source.format == 'JPEG' and original_size <= MAX_IMAGE_UPLOAD_BYTES:
+                file_obj.seek(0)
+                return original_size
+            image = ImageOps.exif_transpose(source.copy())
+
+        if 'A' in image.getbands() or 'transparency' in image.info:
+            rgba = image.convert('RGBA')
+            image.close()
+            image = Image.new('RGB', rgba.size, 'white')
+            image.paste(rgba, mask=rgba.getchannel('A'))
+            rgba.close()
+        else:
+            rgb = image.convert('RGB')
+            image.close()
+            image = rgb
+
+        max_dimension = max(image.size)
+        first_edge = min(max_dimension, 2400)
+        max_edges = [first_edge] + [
+            edge for edge in (2000, 1600, 1300, 1000, 800, 640, 512, 400, 320, 256, 192, 128)
+            if edge < first_edge
+        ]
+        for max_edge in max_edges:
+            resized = image.copy()
+            resized.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+            for quality in (88, 80, 72, 64, 56, 48, 40, 32, 24):
+                output = NamedBytesIO(b'', f"{Path(filename).stem or 'image'}.jpg")
+                resized.save(output, format='JPEG', quality=quality, optimize=True, progressive=True)
+                compressed_size = output.tell()
+                if compressed_size <= MAX_IMAGE_UPLOAD_BYTES:
+                    compressed_filename = f"{Path(filename).stem or 'image'}.jpg"
+                    output.name = compressed_filename
+                    output.seek(0)
+                    upload_file.file = output
+                    upload_file.filename = compressed_filename
+                    upload_file.headers['content-type'] = 'image/jpeg'
+                    upload_file.size = compressed_size
+                    file_obj.close()
+                    logger.info('Prepared image %s as JPEG: %s to %s bytes', filename, original_size, compressed_size)
                     output = None
-            finally:
-                for frame in resized_frames:
-                    frame.close()
-                resized_frames = []
+                    return compressed_size
+                output.close()
+                output = None
+            resized.close()
+            resized = None
         raise HTTPException(status_code=422, detail='Could not compress this image below 300 KB')
     except Image.DecompressionBombError as error:
         file_obj.seek(0)
@@ -731,8 +727,10 @@ def compress_image_upload(upload_file: UploadFile) -> int:
     finally:
         if output is not None:
             output.close()
-        for frame in frames + converted_frames + resized_frames:
-            frame.close()
+        if image is not None:
+            image.close()
+        if resized is not None:
+            resized.close()
         if not file_obj.closed:
             file_obj.seek(0)
 
@@ -791,6 +789,12 @@ def calculate_late_fee(day_of_month: int, num_slots: int) -> float:
     if day_of_month <= 10:
         return 0
     return num_slots * LATE_FEE_PER_POSITION
+
+def get_premium_savings_due(day_of_month: int, num_slots: int) -> float:
+    amount_per_slot = MONTHLY_SAVINGS + DEVELOPMENT_FEE
+    if day_of_month > 10:
+        amount_per_slot += LATE_FEE_PER_POSITION
+    return amount_per_slot * num_slots
 
 def normalize_phone(phone: str) -> Optional[str]:
     digits = re.sub('\\D', '', phone or '')
@@ -998,28 +1002,107 @@ async def check_can_leave_group(member_id: str) -> dict:
         return {'can_leave': False, 'reason': f'You must wait {days_remaining} more days'}
     return {'can_leave': True, 'reason': 'You can leave the group'}
 
-async def check_and_create_auto_loan(member_id: str) -> dict:
-    """Check if member should have auto-loan created (after 20th without deposit this month)"""
-    today = datetime.now(timezone.utc)
+async def check_and_create_auto_loan(member_id: str, check_date: Optional[datetime] = None) -> dict:
+    """Create this month's auto-loan when a premium member misses the savings deadline."""
+    today = check_date or datetime.now(UGANDA_TIMEZONE)
     day_of_month = today.day
     if day_of_month <= 20:
         return {'auto_loan_created': False, 'reason': 'Not after 20th of month'}
-    month_start = today.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    savings_deposit = await db.deposits.find_one({'user_id': member_id, 'deposit_type': 'savings', 'status': 'approved', 'created_at': {'$gte': month_start.isoformat()}})
-    if savings_deposit:
-        return {'auto_loan_created': False, 'reason': 'Member already deposited this month'}
     member = await db.users.find_one({'_id': ObjectId(member_id)})
     if not member:
         return {'auto_loan_created': False, 'reason': 'Member not found'}
-    num_slots = member.get('max_guarantees', MAX_GUARANTEES_PER_MEMBER)
-    auto_loan_amount = (MONTHLY_SAVINGS + LATE_FEE_PER_POSITION + DEVELOPMENT_FEE) * num_slots
+    if member.get('membership_type') != 'premium' or member.get('role') in ['super_admin', 'treasurer']:
+        return {'auto_loan_created': False, 'reason': 'Member is not premium'}
+    num_slots = int(member.get('max_guarantees') or MAX_GUARANTEES_PER_MEMBER)
     existing_auto_loan = await db.loans.find_one({'user_id': member_id, 'auto_created': True, 'month': today.strftime('%Y-%m')})
     if existing_auto_loan:
         return {'auto_loan_created': False, 'reason': 'Auto-loan already exists for this month'}
-    loan_doc = {'user_id': member_id, 'user_name': member['name'], 'amount': auto_loan_amount, 'guarantor_id': None, 'status': 'pending_admin', 'auto_created': True, 'month': today.strftime('%Y-%m'), 'interest_rate': LOAN_INTEREST_NORMAL, 'repaid': False, 'amount_repaid': 0, 'outstanding_balance': auto_loan_amount, 'due_date': None, 'created_at': datetime.now(timezone.utc).isoformat(), 'approved_at': None, 'approved_by': None, 'last_interest_accrual_at': None}
+    approved_deposits = await db.deposits.find({
+        'user_id': member_id,
+        'deposit_type': 'savings',
+        'status': 'approved',
+        'month': today.strftime('%Y-%m'),
+    }).to_list(1000)
+    total_savings_paid = sum(float(deposit.get('amount') or 0) for deposit in approved_deposits)
+    required_amount = get_premium_savings_due(10, num_slots)
+    if total_savings_paid >= required_amount:
+        return {'auto_loan_created': False, 'reason': 'Member already paid this month'}
+
+    auto_loan_amount = get_premium_savings_due(11, num_slots)
+    development_fee_amount = DEVELOPMENT_FEE * num_slots
+    savings_amount = MONTHLY_SAVINGS * num_slots
+    late_fee_amount = LATE_FEE_PER_POSITION * num_slots
+    initial_interest = auto_loan_amount * LOAN_INTEREST_NORMAL
+    approved_at = today.isoformat()
+    loan_doc = {
+        'user_id': member_id,
+        'user_name': member['name'],
+        'amount': auto_loan_amount,
+        'guarantor_id': None,
+        'status': 'approved',
+        'auto_created': True,
+        'month': today.strftime('%Y-%m'),
+        'num_slots': num_slots,
+        'savings_amount': savings_amount,
+        'development_fee_amount': development_fee_amount,
+        'late_fee_amount': late_fee_amount,
+        'auto_settlement_applied': False,
+        'interest_rate': LOAN_INTEREST_NORMAL,
+        'initial_interest': initial_interest,
+        'initial_total_due': auto_loan_amount + initial_interest,
+        'repaid': False,
+        'amount_repaid': 0,
+        'outstanding_balance': auto_loan_amount + initial_interest,
+        'due_date': (today + timedelta(days=120)).isoformat(),
+        'created_at': today.isoformat(),
+        'approved_at': approved_at,
+        'approved_by': 'system',
+        'last_interest_accrual_at': approved_at,
+    }
     result = await db.loans.insert_one(loan_doc)
     logger.info(f"Auto-loan created for member {member['name']}: UGX {auto_loan_amount:,}")
     return {'auto_loan_created': True, 'loan_id': str(result.inserted_id), 'amount': auto_loan_amount}
+
+async def auto_convert_unpaid_premium_members() -> dict:
+    today = datetime.now(UGANDA_TIMEZONE)
+    if today.day != 21:
+        return {'auto_loans_created': 0, 'reason': 'Not the 21st of the month'}
+    members = await db.users.find({
+        'membership_type': 'premium',
+        'role': {'$nin': ['super_admin', 'treasurer']},
+    }).to_list(1000)
+    created = 0
+    for member in members:
+        result = await check_and_create_auto_loan(str(member['_id']), today)
+        if result.get('auto_loan_created'):
+            created += 1
+    return {'auto_loans_created': created}
+
+async def credit_auto_loan_contribution(loan: dict) -> bool:
+    if not loan.get('auto_created'):
+        return False
+    claim = await db.loans.update_one(
+        {'_id': loan['_id'], 'auto_settlement_applied': {'$ne': True}},
+        {'$set': {
+            'auto_settlement_applied': True,
+            'auto_settlement_applied_at': datetime.now(timezone.utc).isoformat(),
+        }},
+    )
+    if claim.matched_count == 0:
+        return False
+    num_slots = int(loan.get('num_slots') or MAX_GUARANTEES_PER_MEMBER)
+    savings_amount = float(loan.get('savings_amount') or MONTHLY_SAVINGS * num_slots)
+    development_fee_amount = float(loan.get('development_fee_amount') or DEVELOPMENT_FEE * num_slots)
+    late_fee_amount = float(loan.get('late_fee_amount') or LATE_FEE_PER_POSITION * num_slots)
+    await db.users.update_one(
+        {'_id': ObjectId(loan['user_id'])},
+        {'$inc': {
+            'total_savings': savings_amount,
+            'development_fund': development_fee_amount,
+            'total_late_fees': late_fee_amount,
+        }},
+    )
+    return True
 
 def generate_temp_password(length: int=6) -> str:
     return ''.join((secrets.choice(string.digits) for _ in range(length)))
@@ -1112,6 +1195,18 @@ async def get_monthly_development_fee_applied(user_id: str, month: str) -> float
     deposits = await db.deposits.find({'user_id': user_id, 'month': month, 'status': 'approved', 'development_fee_amount': {'$gt': 0}}).to_list(1000)
     return sum((float(d.get('development_fee_amount', 0) or 0) for d in deposits))
 
+async def get_monthly_late_fee_applied(user_id: str, month: str) -> float:
+    deposits = await db.deposits.find({
+        'user_id': user_id,
+        'month': month,
+        'status': 'approved',
+        'late_fee_applied': True,
+    }).to_list(1000)
+    return sum(
+        float(deposit.get('late_fee_amount', deposit.get('late_fee', 0)) or 0)
+        for deposit in deposits
+    )
+
 async def _process_deposit_approval(approval: TransactionApproval, user: dict):
     deposit = await db.deposits.find_one({'_id': ObjectId(approval.transaction_id)})
     if not deposit:
@@ -1120,13 +1215,13 @@ async def _process_deposit_approval(approval: TransactionApproval, user: dict):
         raise HTTPException(status_code=400, detail='Deposit already processed')
     new_status = 'approved' if approval.approved else 'rejected'
     deduct_late_fee = approval.deduct_late_fee
-    if deduct_late_fee is None:
+    if deposit.get('premium_savings_rule') and deposit.get('late_fee', 0) > 0:
+        deduct_late_fee = True
+    elif deduct_late_fee is None:
         deduct_late_fee = deposit.get('deduct_late_fee', False)
     update_fields = {'status': new_status, 'approved_at': datetime.now(timezone.utc).isoformat(), 'approved_by': user['id'], 'notes': approval.notes}
     if approval.approved and deposit.get('deposit_type') == 'savings':
         update_fields['deduct_late_fee'] = deduct_late_fee
-        if deduct_late_fee:
-            update_fields['late_fee_applied'] = True
     quick_loan = None
     quick_loan_query = None
     quick_loan_payment = 0
@@ -1170,7 +1265,9 @@ async def _process_deposit_approval(approval: TransactionApproval, user: dict):
                 outstanding_balance = get_loan_outstanding_balance(loan)
                 if outstanding_balance <= 0:
                     await db.loans.update_one({'_id': ObjectId(loan['_id'])}, {'$set': {'repaid': True, 'repaid_at': datetime.now(timezone.utc).isoformat(), 'status': 'repaid'}})
-                    await db.users.update_one({'_id': ObjectId(loan['guarantor_id'])}, {'$inc': {'guarantees_given': -1}})
+                    await credit_auto_loan_contribution(loan)
+                    if loan.get('guarantor_id'):
+                        await db.users.update_one({'_id': ObjectId(loan['guarantor_id'])}, {'$inc': {'guarantees_given': -1}})
                     continue
                 payment_to_apply = min(remaining_payment, outstanding_balance)
                 new_balance = max(0, outstanding_balance - payment_to_apply)
@@ -1179,15 +1276,23 @@ async def _process_deposit_approval(approval: TransactionApproval, user: dict):
                     update_obj['$set'].update({'repaid': True, 'repaid_at': datetime.now(timezone.utc).isoformat(), 'status': 'repaid'})
                 await db.loans.update_one({'_id': ObjectId(loan['_id'])}, update_obj)
                 if new_balance <= 0:
-                    await db.users.update_one({'_id': ObjectId(loan['guarantor_id'])}, {'$inc': {'guarantees_given': -1}})
+                    await credit_auto_loan_contribution(loan)
+                    if loan.get('guarantor_id'):
+                        await db.users.update_one({'_id': ObjectId(loan['guarantor_id'])}, {'$inc': {'guarantees_given': -1}})
                 remaining_payment -= payment_to_apply
             if remaining_payment > 0:
                 await db.users.update_one({'_id': ObjectId(deposit['user_id'])}, {'$inc': {'total_savings': remaining_payment}})
         else:
             deduct_late_fee = deduct_late_fee and deposit.get('late_fee', 0) > 0
-            late_fee_amount = min(deposit.get('late_fee', 0), deposit['amount']) if deduct_late_fee else 0
-            remaining_after_late_fee = max(0, deposit['amount'] - late_fee_amount)
             member = await db.users.find_one({'_id': ObjectId(deposit['user_id'])})
+            late_fee_amount = 0
+            if deduct_late_fee:
+                num_slots = member.get('max_guarantees', MAX_GUARANTEES_PER_MEMBER) if member else MAX_GUARANTEES_PER_MEMBER
+                monthly_late_fee_cap = LATE_FEE_PER_POSITION * num_slots
+                monthly_late_fee_applied = await get_monthly_late_fee_applied(deposit['user_id'], deposit.get('month'))
+                remaining_late_fee_cap = max(0, monthly_late_fee_cap - monthly_late_fee_applied)
+                late_fee_amount = min(remaining_late_fee_cap, deposit.get('late_fee', 0), deposit['amount'])
+            remaining_after_late_fee = max(0, deposit['amount'] - late_fee_amount)
             is_treasurer = member.get('role') in ['super_admin', 'treasurer'] if member else False
             if is_treasurer:
                 balance_updates = {'total_savings': remaining_after_late_fee}
@@ -1210,6 +1315,8 @@ async def _process_deposit_approval(approval: TransactionApproval, user: dict):
             await db.users.update_one({'_id': ObjectId(deposit['user_id'])}, {'$inc': balance_updates})
             update_fields['development_fee_amount'] = development_fee_amount
             update_fields['development_fee_applied'] = development_fee_amount > 0
+            update_fields['late_fee_amount'] = late_fee_amount
+            update_fields['late_fee_applied'] = late_fee_amount > 0
             await db.deposits.update_one({'_id': ObjectId(approval.transaction_id)}, {'$set': update_fields})
         member = await db.users.find_one({'_id': ObjectId(deposit['user_id'])})
         if member and member.get('total_savings', 0) >= MONTHLY_SAVINGS:
@@ -1352,7 +1459,16 @@ async def calculate_total_late_fees() -> float:
     """Calculate total late fees collected"""
     pipeline = [{'$match': {'status': 'approved', 'late_fee': {'$gt': 0}, 'late_fee_applied': True}}, {'$group': {'_id': None, 'total': {'$sum': '$late_fee'}}}]
     result = await db.deposits.aggregate(pipeline).to_list(1)
-    return result[0]['total'] if result else 0
+    deposit_late_fees = result[0]['total'] if result else 0
+    settled_auto_loans = await db.loans.find({
+        'auto_created': True,
+        'auto_settlement_applied': True,
+    }).to_list(1000)
+    auto_loan_late_fees = sum(
+        float(loan.get('late_fee_amount') or LATE_FEE_PER_POSITION * int(loan.get('num_slots') or MAX_GUARANTEES_PER_MEMBER))
+        for loan in settled_auto_loans
+    )
+    return deposit_late_fees + auto_loan_late_fees
 
 async def get_total_petty_cash_used() -> float:
     """Get total petty cash expenses"""
@@ -1435,12 +1551,13 @@ async def startup_event():
     if scheduler is None or not scheduler.running:
         scheduler = AsyncIOScheduler()
         scheduler.add_job(accrue_interest_for_all_loans, 'cron', hour=0, minute=0, timezone='UTC')
+        scheduler.add_job(auto_convert_unpaid_premium_members, 'cron', day=21, hour=0, minute=0, timezone=UGANDA_TIMEZONE)
         scheduler.add_job(resend_unread_order_notifications, 'interval', seconds=60, max_instances=1, coalesce=True)
         scheduler.add_job(resend_pending_deposit_notifications, 'interval', seconds=60, max_instances=1, coalesce=True)
         scheduler.add_job(resend_pending_transaction_notifications, 'interval', seconds=60, max_instances=1, coalesce=True)
         scheduler.add_job(activate_matured_full_withdrawals, 'interval', seconds=60, max_instances=1, coalesce=True)
         scheduler.start()
-        logger.info('Monthly interest accrual scheduler started')
+        logger.info('Background scheduler started')
     try:
         await client.admin.command('ping')
         logger.info('MongoDB connected successfully')

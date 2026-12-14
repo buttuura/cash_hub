@@ -16,6 +16,7 @@ import {
 } from '../components/ui/dialog';
 import { AlertCircle, Users, ArrowRight, Eye, EyeOff, KeyRound, Loader2, CheckCircle, MessageCircle, Fingerprint } from 'lucide-react';
 import { API_URL } from '../lib/api';
+import AppBackButton from '../components/AppBackButton';
 
 const LoginPage = () => {
   const [identifier, setIdentifier] = useState('');
@@ -171,6 +172,10 @@ const LoginPage = () => {
       className="relative min-h-screen flex bg-cover bg-center bg-fixed"
       style={{ backgroundImage: "url('/images/app_icons/membeers_profile_pic/login_page.jpg')" }}
     >
+      <AppBackButton
+        fallbackPath="/"
+        className="absolute left-4 top-4 z-20 bg-black/45 text-white hover:bg-black/65 active:bg-black/70"
+      />
       <div className="absolute inset-0 bg-black/45" aria-hidden="true" />
       {/* Left side - Image */}
       <div 

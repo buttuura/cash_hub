@@ -15,7 +15,7 @@ import { Button } from '../components/ui/button';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '../components/ui/card';
 import { ShoppingCart } from 'lucide-react';
 import { API_URL } from '../lib/api';
-import { optimizeProductImage } from '../utils/productImage';
+import { prepareImagesForUpload } from '../utils/productImage';
 import OpenStreetMapLocationPicker from './OpenStreetMapLocationPicker';
 
 const DEFAULT_CATEGORIES = [
@@ -132,7 +132,7 @@ const AddProductDialog = ({
     setUploadingProduct(true);
     try {
       setUploadStage(newProductImages.length ? 'Preparing images...' : 'Publishing product...');
-      const optimizedImages = await Promise.all(newProductImages.map(optimizeProductImage));
+      const optimizedImages = await prepareImagesForUpload(newProductImages);
 
       const formData = new FormData();
       formData.append('title', newProductTitle.trim());

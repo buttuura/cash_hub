@@ -6,6 +6,7 @@ import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { AlertCircle, Users, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import AppBackButton from '../components/AppBackButton';
 
 const RegisterPage = () => {
   const [name, setName] = useState('');
@@ -99,6 +100,10 @@ const RegisterPage = () => {
       className="relative min-h-screen flex bg-cover bg-center bg-fixed"
       style={{ backgroundImage: "url('/images/app_icons/membeers_profile_pic/sign_up.jpg')" }}
     >
+      <AppBackButton
+        fallbackPath="/login"
+        className="absolute left-4 top-4 z-20 bg-black/45 text-white hover:bg-black/65 active:bg-black/70"
+      />
       <div className="absolute inset-0 bg-black/45" aria-hidden="true" />
       {/* Left side - Image */}
       <div 

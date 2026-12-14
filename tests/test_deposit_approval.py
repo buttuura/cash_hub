@@ -2,11 +2,12 @@ import asyncio
 import importlib
 import os
 import sys
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from bson import ObjectId
+from fastapi import HTTPException
 
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
@@ -246,6 +247,118 @@ def test_approving_savings_deposit_applies_late_fee_then_development_fee(server_
     assert response["message"] == "Deposit approved"
     assert member["development_fund"] == 3000
     assert member["total_savings"] == 4000
+
+
+def test_premium_late_deposit_splits_savings_development_and_penalty(server_module):
+    member = {
+        "_id": ObjectId("507f1f77bcf86cd799439011"),
+        "id": "507f1f77bcf86cd799439011",
+        "name": "Jane",
+        "role": "member",
+        "total_savings": 0,
+        "development_fund": 0,
+        "total_late_fees": 0,
+        "max_guarantees": 1,
+        "membership_type": "premium",
+    }
+    deposit = {
+        "_id": ObjectId("607f1f77bcf86cd799439012"),
+        "id": "607f1f77bcf86cd799439012",
+        "user_id": "507f1f77bcf86cd799439011",
+        "amount": 58000,
+        "deposit_type": "savings",
+        "late_fee": 3000,
+        "deduct_late_fee": False,
+        "premium_savings_rule": True,
+        "status": "pending",
+        "month": "2026-07",
+    }
+
+    class FakeDepositsCollection:
+        def find(self, _query):
+            return FakeCursor([])
+
+        async def find_one(self, _query):
+            return deposit
+
+        async def update_one(self, _query, update):
+            deposit.update(update.get("$set", {}))
+            return Mock()
+
+    class FakeUsersCollection:
+        async def find_one(self, _query):
+            return member
+
+        async def update_one(self, _query, update):
+            for field, value in update.get("$inc", {}).items():
+                member[field] = member.get(field, 0) + value
+            member.update(update.get("$set", {}))
+            return Mock()
+
+    class FakeLoansCollection:
+        def find(self, _query):
+            return FakeCursor([])
+
+    server_module.db.deposits = FakeDepositsCollection()
+    server_module.db.users = FakeUsersCollection()
+    server_module.db.loans = FakeLoansCollection()
+    server_module.ObjectId = lambda value: value
+    server_module.stop_deposit_notification_repeats = AsyncMock()
+    server_module.send_push_to_users = AsyncMock()
+
+    approval = server_module.TransactionApproval(
+        transaction_id="607f1f77bcf86cd799439012",
+        approved=True,
+        deduct_late_fee=False,
+    )
+    response = asyncio.run(server_module.approve_deposit(approval, user={"id": "admin-1"}))
+
+    assert response["message"] == "Deposit approved"
+    assert member["total_savings"] == 52000
+    assert member["development_fund"] == 3000
+    assert member["total_late_fees"] == 3000
+    assert deposit["late_fee_amount"] == 3000
+    assert deposit["development_fee_amount"] == 3000
+
+
+@pytest.mark.parametrize(
+    ("day", "amount", "accepted"),
+    [(5, 55000, True), (15, 58000, True), (15, 55000, False), (21, 58000, False)],
+)
+def test_premium_savings_request_enforces_due_window(server_module, day, amount, accepted):
+    import backend.routes.deposits as deposits_route
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, day, tzinfo=timezone.utc)
+
+    member = {
+        "id": str(ObjectId()),
+        "name": "Jane",
+        "email": "jane@example.com",
+        "role": "member",
+        "membership_type": "premium",
+        "max_guarantees": 1,
+    }
+    server_module.db.deposits = Mock()
+    server_module.db.deposits.insert_one = AsyncMock(
+        return_value=Mock(inserted_id=ObjectId())
+    )
+    server_module.send_push_to_roles = AsyncMock()
+    server_module.send_push_to_users = AsyncMock()
+    deposit = server_module.DepositRequest(amount=amount, deposit_type="savings")
+
+    with patch.object(deposits_route, "datetime", FixedDatetime):
+        if accepted:
+            result = asyncio.run(server_module.request_deposit(deposit, user=member))
+            assert result["late_fee"] == (3000 if day > 10 else 0)
+            assert result["deduct_late_fee"] is (day > 10)
+        else:
+            with pytest.raises(HTTPException) as error:
+                asyncio.run(server_module.request_deposit(deposit, user=member))
+            assert error.value.status_code == 400
+            server_module.db.deposits.insert_one.assert_not_awaited()
 
 
 def test_treasurer_savings_deposit_skips_development_fee(server_module):

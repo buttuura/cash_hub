@@ -1,6 +1,6 @@
-const MAX_PRODUCT_IMAGE_EDGE = 1600;
-const MIN_PRODUCT_IMAGE_SIZE = 300 * 1024;
-const COMPRESSIBLE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_UPLOAD_IMAGE_BYTES = 300 * 1024;
+const MAX_UPLOAD_IMAGE_EDGES = [2400, 2000, 1600, 1300, 1000, 800, 640, 512, 400, 320, 256, 192, 128];
+const JPEG_QUALITIES = [0.88, 0.78, 0.68, 0.58, 0.48, 0.38, 0.28];
 
 export const getProductThumbnailUrl = (imageUrl) => {
   if (typeof imageUrl !== 'string') return imageUrl;
@@ -18,42 +18,92 @@ export const getProductThumbnailUrl = (imageUrl) => {
   return `${match[0]}f_auto,q_auto:eco,w_480,c_limit/${pathAfterUpload}`;
 };
 
-export const optimizeProductImage = async (file) => {
-  if (
-    file.size < MIN_PRODUCT_IMAGE_SIZE ||
-    !COMPRESSIBLE_IMAGE_TYPES.has(file.type) ||
-    typeof createImageBitmap !== 'function' ||
-    typeof document === 'undefined'
-  ) {
+const decodeImageFile = async (file) => {
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(file);
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error('Could not read the selected image'));
+      image.src = objectUrl;
+    });
+    return {
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      source: image,
+      close: () => {},
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+};
+
+const canvasToJpeg = (canvas, quality) => new Promise((resolve, reject) => {
+  canvas.toBlob((blob) => {
+    if (blob) resolve(blob);
+    else reject(new Error('Could not convert the selected image to JPEG'));
+  }, 'image/jpeg', quality);
+});
+
+export const prepareImageForUpload = async (file) => {
+  if (!file?.type?.startsWith('image/')) {
+    throw new Error('Choose an image file to upload');
+  }
+  if (file.type === 'image/jpeg' && file.size <= MAX_UPLOAD_IMAGE_BYTES) {
     return file;
+  }
+  if (typeof document === 'undefined') {
+    throw new Error('Image conversion is not available in this browser');
   }
 
   let bitmap;
   try {
-    bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, MAX_PRODUCT_IMAGE_EDGE / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    bitmap = await decodeImageFile(file);
+    if (!bitmap.width || !bitmap.height) {
+      throw new Error('The selected image has invalid dimensions');
+    }
 
-    const context = canvas.getContext('2d');
-    if (!context) return file;
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const source = bitmap.source || bitmap;
+    const contextCanvas = document.createElement('canvas');
+    const context = contextCanvas.getContext('2d');
+    if (!context) throw new Error('Could not prepare an image for upload');
 
-    const compressedBlob = await new Promise((resolve) => {
-      canvas.toBlob(resolve, 'image/webp', 0.82);
-    });
-    if (!compressedBlob || compressedBlob.size >= file.size) return file;
+    for (const maxEdge of MAX_UPLOAD_IMAGE_EDGES) {
+      const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+      contextCanvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      contextCanvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, contextCanvas.width, contextCanvas.height);
+      context.drawImage(source, 0, 0, contextCanvas.width, contextCanvas.height);
 
-    const baseName = file.name.replace(/\.[^.]+$/, '') || 'product-image';
-    return new File([compressedBlob], `${baseName}.webp`, {
-      type: 'image/webp',
-      lastModified: file.lastModified,
-    });
-  } catch (error) {
-    console.warn(`Could not optimize product image "${file.name}"; using the original file.`, error);
-    return file;
+      for (const quality of JPEG_QUALITIES) {
+        const jpeg = await canvasToJpeg(contextCanvas, quality);
+        if (jpeg.size <= MAX_UPLOAD_IMAGE_BYTES) {
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
+          return new File([jpeg], `${baseName}.jpg`, {
+            type: 'image/jpeg',
+            lastModified: file.lastModified,
+          });
+        }
+      }
+    }
+
+    throw new Error('Could not compress the image below 300 KB');
   } finally {
     bitmap?.close();
   }
 };
+
+export const prepareImagesForUpload = async (files) => {
+  const preparedImages = [];
+  for (const file of files) {
+    preparedImages.push(await prepareImageForUpload(file));
+  }
+  return preparedImages;
+};
+
+export const optimizeProductImage = prepareImageForUpload;

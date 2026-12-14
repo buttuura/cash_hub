@@ -101,7 +101,7 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
         "pending_deposits": pending_deposits,
         "pending_loans": pending_loans,
         "pending_withdrawals": pending_withdrawals,
-        "monthly_savings_required": MONTHLY_SAVINGS,
+        "monthly_savings_required": MONTHLY_SAVINGS + DEVELOPMENT_FEE,
         "development_fee": DEVELOPMENT_FEE,
         "max_loan_amount": MAX_LOAN_AMOUNT,
         "year_end_date": YEAR_END_DATE
@@ -199,9 +199,12 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
 async def get_group_rules():
     """Return group rules for display"""
     return {
-        "monthly_savings": MONTHLY_SAVINGS,
+        "monthly_savings": MONTHLY_SAVINGS + DEVELOPMENT_FEE,
+        "savings_contribution": MONTHLY_SAVINGS,
         "development_fee": DEVELOPMENT_FEE,
         "late_fee_per_position": LATE_FEE_PER_POSITION,
+        "late_monthly_due": MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION,
+        "automatic_loan_initial_due": (MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION) * (1 + LOAN_INTEREST_NORMAL),
         "max_loan_amount": MAX_LOAN_AMOUNT,
         "loan_interest_normal": f"{LOAN_INTEREST_NORMAL * 100}%",
         "loan_interest_extended": f"{LOAN_INTEREST_EXTENDED * 100}%",
@@ -210,9 +213,10 @@ async def get_group_rules():
         "committee_appreciation": COMMITTEE_APPRECIATION,
         "year_end_date": YEAR_END_DATE,
         "rules": [
-            f"Monthly savings: UGX {MONTHLY_SAVINGS:,} (due 1st-10th)",
-            f"Late fee: UGX {LATE_FEE_PER_POSITION:,} per position after 10th",
-            f"Development fee: UGX {DEVELOPMENT_FEE:,} per month (non-withdrawable)",
+            f"Monthly deposit: UGX {MONTHLY_SAVINGS + DEVELOPMENT_FEE:,} per slot (UGX {MONTHLY_SAVINGS:,} savings + UGX {DEVELOPMENT_FEE:,} development fee), due 1st-10th",
+            f"Late deposit: UGX {MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION:,} per slot, due 11th-20th (includes UGX {LATE_FEE_PER_POSITION:,} late fee)",
+            f"After the 20th, an unpaid premium deposit becomes an automatic loan; initial amount due is UGX {(MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION) * (1 + LOAN_INTEREST_NORMAL):,.0f} per slot including 3% interest",
+            f"Development fee: UGX {DEVELOPMENT_FEE:,} per slot per month (non-withdrawable)",
             f"Max loan: UGX {MAX_LOAN_AMOUNT:,} per slot (up to {MAX_GUARANTEES_PER_MEMBER} slots = UGX {MAX_LOAN_AMOUNT * MAX_GUARANTEES_PER_MEMBER:,})",
             "Loan interest: 3% per month (within 4 months), 5% beyond",
             "Each loan requires a guarantor (max 2 guarantees per member)",

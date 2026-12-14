@@ -2,9 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, BellRing, Camera, Check, Copy, Download, Moon, ShoppingCart, Sun, UserRound } from 'lucide-react';
+import { BellRing, Camera, Check, Copy, Download, Moon, ShoppingCart, Sun, UserRound } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 import { Button } from '../components/ui/button';
+import AppBackButton from '../components/AppBackButton';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
@@ -13,6 +14,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { API_URL } from '../lib/api';
 import { resolveImageUrl } from '../lib/utils';
 import { getOrderSoundEnabled, saveOrderSoundEnabled } from '../lib/notificationSettings';
+import { prepareImageForUpload } from '../utils/productImage';
 
 const SettingsPage = () => {
   const showAndroidAppDownload = !Capacitor.isNativePlatform();
@@ -78,8 +80,9 @@ const SettingsPage = () => {
     }
     setProfilePictureUploading(true);
     try {
+      const preparedFile = await prepareImageForUpload(file);
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', preparedFile);
       const { data } = await axios.post(
         `${API_URL}/api/auth/profile-picture`,
         formData,
@@ -171,10 +174,7 @@ const SettingsPage = () => {
       <Toaster position="top-right" richColors />
       <header className="sticky top-0 z-40 border-b border-[#E8EBE8] bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-3xl items-center justify-between px-4">
-          <Button variant="ghost" onClick={() => navigate(-1)} className="gap-2 text-[#2C5530]">
-            <ArrowLeft className="h-4 w-4" />
-            Back
-          </Button>
+          <AppBackButton fallbackPath="/dashboard" />
           <div className="flex gap-2">
             <Button variant="ghost" size="icon" aria-label="Open dashboard" onClick={() => navigate('/dashboard')}>
               <BellRing className="h-5 w-5 text-[#5C665D]" />

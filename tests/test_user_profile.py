@@ -32,7 +32,7 @@ def test_profile_picture_upload_saves_url_to_authenticated_user(server_module, m
             updates.append((query, update))
 
     server_module.db.users = FakeUsersCollection()
-    upload = AsyncMock(return_value={"secure_url": "https://images.example/profile.webp"})
+    upload = AsyncMock(return_value={"secure_url": "https://images.example/profile.jpg"})
     monkeypatch.setattr(server_module, "upload_to_cloudinary", upload)
 
     result = asyncio.run(server_module.upload_profile_picture(
@@ -40,12 +40,12 @@ def test_profile_picture_upload_saves_url_to_authenticated_user(server_module, m
         {"id": str(user_id)},
     ))
 
-    assert result == {"profile_picture_url": "https://images.example/profile.webp"}
+    assert result == {"profile_picture_url": "https://images.example/profile.jpg"}
     upload.assert_awaited_once()
     assert upload.await_args.kwargs["folder"] == "cash_hub/profile-pictures"
     assert updates == [(
         {"_id": user_id},
-        {"$set": {"profile_picture_url": "https://images.example/profile.webp"}},
+        {"$set": {"profile_picture_url": "https://images.example/profile.jpg"}},
     )]
 
 
@@ -79,14 +79,41 @@ def test_large_image_is_compressed_before_cloudinary_upload(server_module, monke
 
     def cloudinary_upload(file_obj, **options):
         uploaded_sizes.append(len(file_obj.read()))
-        return {"secure_url": "https://images.example/profile.webp"}
+        return {"secure_url": "https://images.example/profile.jpg"}
 
     monkeypatch.setattr(server_module, "CLOUDINARY_URL", "cloudinary://key:secret@example")
     monkeypatch.setattr(server_module.cloudinary.uploader, "upload", cloudinary_upload)
 
     result = asyncio.run(server_module.upload_to_cloudinary(upload_file))
 
-    assert result["secure_url"] == "https://images.example/profile.webp"
-    assert upload_file.filename == "large-profile.webp"
-    assert upload_file.content_type == "image/webp"
+    assert result["secure_url"] == "https://images.example/profile.jpg"
+    assert upload_file.filename == "large-profile.jpg"
+    assert upload_file.content_type == "image/jpeg"
     assert uploaded_sizes and uploaded_sizes[0] <= server_module.MAX_IMAGE_UPLOAD_BYTES
+
+
+def test_small_png_is_converted_to_jpeg_before_cloudinary_upload(server_module, monkeypatch):
+    source_image = server_module.Image.new("RGBA", (80, 60), (20, 120, 40, 100))
+    original = BytesIO()
+    source_image.save(original, format="PNG")
+    upload_file = UploadFile(
+        filename="small-profile.png",
+        file=BytesIO(original.getvalue()),
+        headers={"content-type": "image/png"},
+    )
+    uploaded = []
+
+    def cloudinary_upload(file_obj, **options):
+        uploaded.append(file_obj.read())
+        return {"secure_url": "https://images.example/profile.jpg"}
+
+    monkeypatch.setattr(server_module, "CLOUDINARY_URL", "cloudinary://key:secret@example")
+    monkeypatch.setattr(server_module.cloudinary.uploader, "upload", cloudinary_upload)
+
+    asyncio.run(server_module.upload_to_cloudinary(upload_file))
+
+    assert upload_file.filename == "small-profile.jpg"
+    assert upload_file.content_type == "image/jpeg"
+    assert len(uploaded[0]) <= server_module.MAX_IMAGE_UPLOAD_BYTES
+    with server_module.Image.open(BytesIO(uploaded[0])) as prepared_image:
+        assert prepared_image.format == "JPEG"

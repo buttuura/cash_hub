@@ -3,6 +3,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '../components/ui/button';
+import AppBackButton from '../components/AppBackButton';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Toaster, toast } from 'sonner';
@@ -17,6 +18,7 @@ import { OFFICERS } from '../data/officers';
 import { resolveImageUrl } from '../lib/utils';
 import { API_URL, fetchProducts, readCachedProducts } from '../lib/api';
 import { registerRefreshHandler } from '../lib/refreshBus';
+import { prepareImagesForUpload } from '../utils/productImage';
 
 const ICON_MAP = {
   'food': Sparkles,
@@ -286,10 +288,12 @@ const CategoryPage = () => {
         formData.append('witness_1_name', witnessOneName.trim());
         formData.append('witness_2_name', witnessTwoName.trim());
         formData.append('members_confirmed', String(membersConfirmed));
-        collateralImages.forEach((image) => formData.append('collateral_images', image));
+        const preparedImages = await prepareImagesForUpload(collateralImages);
+        preparedImages.forEach((image) => formData.append('collateral_images', image));
       } else {
         formData.append('repayment_period', repaymentPeriod);
-        nationalIdImages.forEach(img => formData.append('national_id_images', img));
+        const preparedImages = await prepareImagesForUpload(nationalIdImages);
+        preparedImages.forEach((image) => formData.append('national_id_images', image));
       }
       const headers = isAuthenticated ? { Authorization: `Bearer ${localStorage.getItem('access_token')}` } : {};
       const response = await axios.post(`${API_URL}/api/quick-loans/request`, formData, { headers });
@@ -428,7 +432,7 @@ return (
           <div className="hidden md:flex items-center justify-between h-16">
             <div className="flex min-w-0 flex-1 flex-col">
               <div className="flex items-center gap-2">
-                <Button onClick={() => navigate('/')} className="bg-white text-[#172B12] border border-slate-200 hover:bg-[#ECF8E9]">Shop</Button>
+                <AppBackButton fallbackPath="/shop" className="border border-slate-200 bg-white hover:bg-[#ECF8E9]" />
                 <div className="relative">
                   <button
                     type="button"
@@ -501,7 +505,7 @@ return (
                  {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
                </button>
                <div className="flex items-center gap-2">
-                 <Button onClick={() => navigate('/')} className="bg-white text-[#172B12] border border-slate-200 hover:bg-[#ECF8E9]">Shop</Button>
+                 <AppBackButton fallbackPath="/shop" className="border border-slate-200 bg-white hover:bg-[#ECF8E9]" />
                  <Button onClick={() => setCartOpen(true)} className="bg-white text-[#172B12] border border-[#172B12] hover:bg-[#ECF8E9] relative">
                    <ShoppingCart className="h-4 w-4 mr-2" />
                    Cart ({cart.length})

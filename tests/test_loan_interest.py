@@ -96,6 +96,164 @@ def test_get_loan_outstanding_balance_uses_existing_stored_balance(server_module
     assert server_module.get_loan_outstanding_balance(loan) == 563460.0
 
 
+def test_premium_savings_due_matches_on_time_and_late_schedule(server_module):
+    assert server_module.get_premium_savings_due(5, 1) == 55000
+    assert server_module.get_premium_savings_due(15, 1) == 58000
+    assert server_module.get_premium_savings_due(5, 2) == 110000
+    assert server_module.get_premium_savings_due(15, 2) == 116000
+
+
+def test_auto_loan_converts_unpaid_balance_to_interest_included_due(server_module):
+    import asyncio
+
+    async def run_test():
+        member_id = ObjectId()
+        loan_id = ObjectId()
+        deposits_cursor = MagicMock()
+        deposits_cursor.to_list = AsyncMock(return_value=[
+            {"amount": 50000, "status": "approved"},
+        ])
+        server_module.db = MagicMock()
+        server_module.db.users.find_one = AsyncMock(return_value={
+            "_id": member_id,
+            "name": "Member",
+            "membership_type": "premium",
+            "max_guarantees": 1,
+        })
+        server_module.db.loans.find_one = AsyncMock(return_value=None)
+        server_module.db.loans.insert_one = AsyncMock(
+            return_value=SimpleNamespace(inserted_id=loan_id)
+        )
+        server_module.db.deposits.find.return_value = deposits_cursor
+
+        result = await server_module.check_and_create_auto_loan(
+            str(member_id),
+            datetime(2026, 12, 21, tzinfo=timezone.utc),
+        )
+
+        loan = server_module.db.loans.insert_one.await_args.args[0]
+        assert result["auto_loan_created"] is True
+        assert result["amount"] == 58000
+        assert loan["status"] == "approved"
+        assert loan["outstanding_balance"] == 59740
+        assert loan["savings_amount"] == 52000
+        assert loan["development_fee_amount"] == 3000
+        assert loan["late_fee_amount"] == 3000
+
+    asyncio.run(run_test())
+
+
+def test_auto_loan_settlement_credits_savings_and_development_once(server_module):
+    import asyncio
+
+    async def run_test():
+        loan = {
+            "_id": ObjectId(),
+            "user_id": str(ObjectId()),
+            "auto_created": True,
+            "num_slots": 2,
+            "savings_amount": 104000,
+            "development_fee_amount": 6000,
+        }
+        server_module.db = MagicMock()
+        server_module.db.loans.update_one = AsyncMock(side_effect=[
+            SimpleNamespace(matched_count=1),
+            SimpleNamespace(matched_count=0),
+        ])
+        server_module.db.users.update_one = AsyncMock()
+
+        first_credit = await server_module.credit_auto_loan_contribution(loan)
+        second_credit = await server_module.credit_auto_loan_contribution(loan)
+
+        assert first_credit is True
+        assert second_credit is False
+        server_module.db.users.update_one.assert_awaited_once_with(
+            {"_id": ObjectId(loan["user_id"])},
+            {"$inc": {
+                "total_savings": 104000,
+                "development_fund": 6000,
+                "total_late_fees": 6000,
+            }},
+        )
+
+    asyncio.run(run_test())
+
+
+def test_late_fee_totals_include_settled_auto_loans(server_module):
+    import asyncio
+
+    async def run_test():
+        deposits_cursor = MagicMock()
+        deposits_cursor.to_list = AsyncMock(return_value=[{"total": 3000}])
+        loans_cursor = MagicMock()
+        loans_cursor.to_list = AsyncMock(return_value=[{"late_fee_amount": 6000}])
+        server_module.db = MagicMock()
+        server_module.db.deposits.aggregate.return_value = deposits_cursor
+        server_module.db.loans.find.return_value = loans_cursor
+
+        assert await server_module.calculate_total_late_fees() == 9000
+
+    asyncio.run(run_test())
+
+
+def test_approved_auto_loan_repayment_credits_contribution_on_full_clear(server_module):
+    import asyncio
+
+    async def run_test():
+        member_id = str(ObjectId())
+        loan = {
+            "_id": ObjectId(),
+            "user_id": member_id,
+            "status": "approved",
+            "repaid": False,
+            "amount": 58000,
+            "outstanding_balance": 59740,
+            "amount_repaid": 0,
+            "auto_created": True,
+            "num_slots": 1,
+            "savings_amount": 52000,
+            "development_fee_amount": 3000,
+            "late_fee_amount": 3000,
+        }
+        repayment_id = ObjectId()
+        repayment = {
+            "_id": repayment_id,
+            "user_id": member_id,
+            "amount": 59740,
+            "deposit_type": "loan_payment",
+            "status": "pending",
+        }
+        loans_cursor = MagicMock()
+        loans_cursor.to_list = AsyncMock(return_value=[loan])
+        server_module.db = MagicMock()
+        server_module.db.deposits.find_one = AsyncMock(return_value=repayment)
+        server_module.db.deposits.update_one = AsyncMock()
+        server_module.db.loans.find.return_value = loans_cursor
+        server_module.db.loans.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+        server_module.db.users.find_one = AsyncMock(return_value={"total_savings": 0})
+        server_module.db.users.update_one = AsyncMock()
+        server_module.accrue_loan_interest_on_db = AsyncMock(return_value=loan)
+        server_module.get_loan_outstanding_balance = Mock(return_value=59740)
+        server_module.stop_deposit_notification_repeats = AsyncMock()
+        server_module.send_push_to_users = AsyncMock()
+
+        await server_module._process_deposit_approval(
+            server_module.TransactionApproval(transaction_id=str(repayment_id), approved=True),
+            {"id": str(ObjectId()), "role": "admin"},
+        )
+
+        server_module.db.users.update_one.assert_awaited_once_with(
+            {"_id": ObjectId(member_id)},
+            {"$inc": {
+                "total_savings": 52000,
+                "development_fund": 3000,
+                "total_late_fees": 3000,
+            }},
+        )
+
+    asyncio.run(run_test())
+
+
 def test_get_members_includes_remaining_guarantee_slots(server_module):
     import asyncio
 
@@ -207,6 +365,54 @@ def test_admin_approval_applies_quick_loan_repayment(server_module):
         assert update["$set"]["repaid"] is True
         assert update["$set"]["status"] == "repaid"
         assert update["$inc"]["amount_repaid"] == 50000
+
+    import asyncio
+    asyncio.run(run_test())
+
+
+def test_treasurer_can_approve_quick_loan_with_legacy_string_id(server_module):
+    async def run_test():
+        loan_id = "legacy-quick-loan-1"
+        quick_loan = {
+            "_id": loan_id,
+            "id": loan_id,
+            "user_id": str(ObjectId()),
+            "status": "pending_treasurer",
+        }
+        server_module.db = MagicMock()
+        server_module.db.quick_loans.find_one = AsyncMock(return_value=quick_loan)
+        server_module.db.quick_loans.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+        server_module.stop_pending_transaction_notification_repeats = AsyncMock()
+        server_module.send_push_to_users = AsyncMock()
+
+        result = await server_module.approve_quick_loan(
+            server_module.TransactionApproval(transaction_id=loan_id, approved=True),
+            {"id": str(ObjectId()), "role": "treasurer"},
+        )
+
+        assert result == {"message": "Quick loan request approved"}
+        server_module.db.quick_loans.find_one.assert_awaited_once_with({"_id": loan_id})
+        update_filter = server_module.db.quick_loans.update_one.await_args.args[0]
+        update_fields = server_module.db.quick_loans.update_one.await_args.args[1]["$set"]
+        assert update_filter == {"_id": loan_id, "status": "pending_treasurer"}
+        assert update_fields["status"] == "approved"
+        assert update_fields["approved_by"]
+
+    import asyncio
+    asyncio.run(run_test())
+
+
+def test_standard_loan_repayment_rejects_prefixed_quick_loan_id(server_module):
+    async def run_test():
+        with pytest.raises(HTTPException) as error:
+            await server_module.repay_loan(
+                "quick_6aaa63379799a96895e65463",
+                1000,
+                {"role": "treasurer"},
+            )
+
+        assert error.value.status_code == 400
+        assert "Quick-loan repayments" in error.value.detail
 
     import asyncio
     asyncio.run(run_test())
