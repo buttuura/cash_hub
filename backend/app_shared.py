@@ -72,8 +72,11 @@ client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 scheduler = None
 ORDER_NOTIFICATION_REPEAT_INTERVAL = timedelta(minutes=1)
-UPLOAD_DIR = ROOT_DIR / 'uploads'
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_DIR = Path('/tmp/uploads') if os.environ.get('VERCEL') == '1' else ROOT_DIR / 'uploads'
+try:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass
 MAX_IMAGE_UPLOAD_BYTES = 300 * 1024
 JWT_SECRET = os.environ.get('JWT_SECRET', 'default-secret-change-in-production')
 JWT_ALGORITHM = 'HS256'
