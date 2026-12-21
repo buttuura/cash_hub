@@ -1435,27 +1435,14 @@ async def activate_matured_full_withdrawals():
         })
         await send_push_to_users([withdrawal['user_id']], {'id': f"withdrawal-ready-{withdrawal['_id']}", 'type': 'transaction_update', 'title': 'Withdrawal sent for approval', 'body': 'Your 60-day notice period is complete. Your full-balance withdrawal is now awaiting treasurer approval.', 'url': '/dashboard'})
 
-async def calculate_total_interest_earned() -> float:
-    """Calculate total interest earned from all repaid and active loans"""
-    total_interest = 0
+async def calculate_total_interest_received() -> float:
+    """Calculate interest received through recorded loan repayments."""
+    total_interest = 0.0
     loans = await db.loans.find({'status': {'$in': ['approved', 'repaid']}}).to_list(1000)
     for loan in loans:
-        if loan.get('repaid'):
-            amount_repaid = loan.get('amount_repaid', 0)
-            principal = loan.get('amount', 0)
-            interest = max(0, amount_repaid - principal)
-            total_interest += interest
-        elif loan.get('approved_at'):
-            approved_date = datetime.fromisoformat(loan['approved_at'].replace('Z', '+00:00'))
-            months_elapsed = max(1, (datetime.now(timezone.utc) - approved_date).days // 30)
-            if months_elapsed <= LOAN_NORMAL_PERIOD_MONTHS:
-                interest = loan['amount'] * LOAN_INTEREST_NORMAL * months_elapsed
-            else:
-                normal_interest = loan['amount'] * LOAN_INTEREST_NORMAL * LOAN_NORMAL_PERIOD_MONTHS
-                extended_months = months_elapsed - LOAN_NORMAL_PERIOD_MONTHS
-                extended_interest = loan['amount'] * LOAN_INTEREST_EXTENDED * extended_months
-                interest = normal_interest + extended_interest
-            total_interest += interest
+        amount_repaid = float(loan.get('amount_repaid', 0) or 0)
+        principal = float(loan.get('amount', 0) or 0)
+        total_interest += max(0.0, amount_repaid - principal)
     return total_interest
 
 async def calculate_total_late_fees() -> float:
@@ -1478,52 +1465,6 @@ async def get_total_petty_cash_used() -> float:
     pipeline = [{'$group': {'_id': None, 'total': {'$sum': '$amount'}}}]
     result = await db.petty_cash.aggregate(pipeline).to_list(1)
     return result[0]['total'] if result else 0
-
-async def get_total_group_slots() -> int:
-    """Count the total number of slots held by members in the group."""
-    pipeline = [{'$match': {'role': {'$nin': ['super_admin', 'treasurer']}}}, {'$group': {'_id': None, 'total_slots': {'$sum': '$max_guarantees'}}}]
-    result = await db.users.aggregate(pipeline).to_list(1)
-    return int(result[0]['total_slots']) if result else 0
-
-async def get_total_distributed_interest_shares() -> float:
-    setting = await db.settings.find_one({'key': 'interest_share_distributed_total'})
-    if setting and isinstance(setting.get('value'), (int, float)):
-        return float(setting['value'])
-    return 0.0
-
-async def calculate_pending_interest_share_pool() -> float:
-    """Calculate interest share pool pending distribution."""
-    total_interest = await calculate_total_interest_earned()
-    total_late_fees = await calculate_total_late_fees()
-    total_petty_cash = await get_total_petty_cash_used()
-    distributed_amount = await get_total_distributed_interest_shares()
-    current_pool = total_interest + total_late_fees - total_petty_cash
-    pending_amount = max(0.0, current_pool - distributed_amount)
-    return float(round(pending_amount, 2))
-
-async def record_interest_share_distribution(amount: float) -> None:
-    await db.settings.update_one({'key': 'interest_share_distributed_total'}, {'$inc': {'value': amount}}, upsert=True)
-
-async def distribute_interest_shares_internal() -> dict:
-    pending_amount = await calculate_pending_interest_share_pool()
-    if pending_amount <= 0:
-        return {'message': 'No distributable interest available', 'distributed_amount': 0, 'pending_amount': 0, 'total_slots': await get_total_group_slots()}
-    total_slots = await get_total_group_slots()
-    if total_slots <= 0:
-        return {'message': 'No group slots available for distribution', 'distributed_amount': 0, 'pending_amount': pending_amount, 'total_slots': 0}
-    per_slot_share = pending_amount / total_slots
-    members = await db.users.find({'role': {'$nin': ['super_admin', 'treasurer']}}).to_list(1000)
-    total_distributed = 0
-    for member in members:
-        num_slots = member.get('max_guarantees', MAX_GUARANTEES_PER_MEMBER)
-        share = int(round(per_slot_share * num_slots))
-        if share <= 0:
-            continue
-        await db.users.update_one({'_id': member['_id']}, {'$inc': {'total_savings': share}})
-        total_distributed += share
-    if total_distributed > 0:
-        await record_interest_share_distribution(total_distributed)
-    return {'message': 'Interest shared to members', 'distributed_amount': total_distributed, 'per_slot_share': float(round(per_slot_share, 2)), 'total_slots': total_slots}
 
 class PettyCashEntry(BaseModel):
     amount: float

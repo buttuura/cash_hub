@@ -96,6 +96,24 @@ def test_get_loan_outstanding_balance_uses_existing_stored_balance(server_module
     assert server_module.get_loan_outstanding_balance(loan) == 563460.0
 
 
+def test_total_interest_counts_only_interest_already_repaid(server_module):
+    import asyncio
+
+    async def run_test():
+        loans_cursor = MagicMock()
+        loans_cursor.to_list = AsyncMock(return_value=[
+            {"status": "approved", "amount": 100000, "amount_repaid": 0, "approved_at": "2020-01-01T00:00:00Z"},
+            {"status": "approved", "amount": 100000, "amount_repaid": 105000},
+            {"status": "repaid", "amount": 100000, "amount_repaid": 90000},
+        ])
+        server_module.db = MagicMock()
+        server_module.db.loans.find.return_value = loans_cursor
+
+        assert await server_module.calculate_total_interest_received() == 5000
+
+    asyncio.run(run_test())
+
+
 def test_premium_savings_due_matches_on_time_and_late_schedule(server_module):
     assert server_module.get_premium_savings_due(5, 1) == 55000
     assert server_module.get_premium_savings_due(15, 1) == 58000

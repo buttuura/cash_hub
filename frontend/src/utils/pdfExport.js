@@ -1140,7 +1140,7 @@ const createFullGroupReportPDF = async ({ financials, deposits, loans, withdrawa
       ['Total Group Balance', fmtUGX(financials?.total_group_balance)],
       ['Member Savings', fmtUGX(financials?.total_savings)],
       ['Development Fund', fmtUGX(financials?.total_development_fund)],
-      ['Loan Interest Earned', fmtUGX(financials?.total_interest_earned)],
+      ['Loan Interest Received', fmtUGX(financials?.total_interest_earned)],
       ['Late Fees Collected', fmtUGX(financials?.total_late_fees)],
       ['Petty Cash Used', fmtUGX(financials?.total_petty_cash_used)],
       ['Active Loans', `${fmtUGX(financials?.active_loans_amount)} (${financials?.active_loans_count || 0} loans)`],

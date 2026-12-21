@@ -220,7 +220,6 @@ const Dashboard = () => {
   const [loanRepaymentAmount, setLoanRepaymentAmount] = useState('');
   const [newGroupBalance, setNewGroupBalance] = useState('');
   const [balanceReason, setBalanceReason] = useState('');
-  const [distributingInterest, setDistributingInterest] = useState(false);
   const [pettyCashAmount, setPettyCashAmount] = useState('');
   const [pettyCashDescription, setPettyCashDescription] = useState('');
   const [pettyCashCategory, setPettyCashCategory] = useState('general');
@@ -1307,23 +1306,6 @@ useEffect(() => {
       fetchData();
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to update balance');
-    }
-  };
-
-  const handleDistributeInterest = async () => {
-    try {
-      setDistributingInterest(true);
-      const headers = getAuthHeaders();
-      const res = await axios.post(`${API_URL}/api/stats/distribute-interest`, null, { headers });
-      toast.success(res.data?.message || 'Interest distributed successfully');
-      await fetchData();
-      if (refreshUser) {
-        await refreshUser();
-      }
-    } catch (err) {
-      toast.error(err.response?.data?.detail || 'Failed to distribute interest');
-    } finally {
-      setDistributingInterest(false);
     }
   };
 
@@ -2489,15 +2471,6 @@ return (
                                </DialogContent>
                              </Dialog>
                            )}
-                           <Button
-                             size="sm"
-                             variant="secondary"
-                             className="text-xs"
-                             onClick={handleDistributeInterest}
-                             disabled={distributingInterest}
-                           >
-                             {distributingInterest ? 'Distributing...' : 'Distribute Interest'}
-                           </Button>
                          </div>
                        )}
                      </div>
@@ -5053,7 +5026,7 @@ return (
                       <Percent className="w-5 h-5 text-[#D48C70]" />
                     </div>
                     <div>
-                      <p className="text-xs text-[#5C665D]">Loan Interest</p>
+                      <p className="text-xs text-[#5C665D]">Loan Interest Received</p>
                       <p className="text-lg font-bold text-[#D48C70] font-numbers">
                         {accountBalanceVisible ? formatCurrency(financials?.total_interest_earned) : '*****'}
                       </p>
@@ -6559,6 +6532,18 @@ return (
           </div>
         )}
       </main>
+      <a
+        href="https://chat.whatsapp.com/EBGlr8vO8eA5dey2q5Qh91?s=sh&p=a&iam=2"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Join the Class One Savings WhatsApp group"
+        data-testid="whatsapp-group-link"
+        className="fixed right-4 z-40 inline-flex items-center gap-2 rounded-full bg-[#25D366] px-4 py-3 font-semibold text-white shadow-lg transition-colors hover:bg-[#1FAE53] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] focus-visible:ring-offset-2"
+        style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 4.5rem)' }}
+      >
+        <MessageCircle className="h-5 w-5" aria-hidden="true" />
+        <span>Join WhatsApp Group</span>
+      </a>
       <AdminTableFloatingScrollbar />
     </div>
   );

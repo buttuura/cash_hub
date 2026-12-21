@@ -12,15 +12,8 @@ for _name in dir(_shared):
         globals()[_name] = getattr(_shared, _name)
 
 
-@api_router.post("/stats/distribute-interest")
-async def distribute_interest_shares(user: dict = Depends(require_admin)):
-    return await distribute_interest_shares_internal()
-
-
 @api_router.get("/stats/group")
 async def get_group_stats(user: dict = Depends(get_current_user)):
-    await distribute_interest_shares_internal()
-
     total_members = await db.users.count_documents({"role": {"$nin": ["super_admin", "treasurer"]}})
     premium_members = await db.users.count_documents({"membership_type": "premium", "role": {"$nin": ["super_admin", "treasurer"]}})
     
@@ -40,8 +33,8 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
     result = await db.users.aggregate(pipeline).to_list(1)
     total_development = result[0]["total"] if result else 0
     
-    # Total interest earned
-    total_interest = await calculate_total_interest_earned()
+    # Interest received through loan repayments
+    total_interest = await calculate_total_interest_received()
     
     # Total late fees
     total_late_fees = await calculate_total_late_fees()
@@ -49,11 +42,6 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
     # Total petty cash used
     total_petty_cash = await get_total_petty_cash_used()
 
-    # Pending interest share pool available for distribution
-    pending_interest_share = await calculate_pending_interest_share_pool()
-    total_slots = await get_total_group_slots()
-    per_slot_interest_share = float(round(pending_interest_share / total_slots, 2)) if total_slots > 0 else 0.0
-    
     # Active loans
     pipeline = [
         {"$match": {"status": "approved", "repaid": False}},
@@ -73,7 +61,7 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
     total_loans_count = result[0]["count"] if result else 0
     
     # AUTO-CALCULATE Total Group Balance
-    # = Total Savings + Development Fund + Interest Earned + Late Fees - Petty Cash
+    # = Total Savings + Development Fund + Interest Received + Late Fees - Petty Cash
     total_group_balance = total_savings + total_development + total_interest + total_late_fees - total_petty_cash
     
     # Pending counts
@@ -90,9 +78,6 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
         "total_interest_earned": total_interest,
         "total_late_fees": total_late_fees,
         "total_petty_cash_used": total_petty_cash,
-        "pending_interest_share": pending_interest_share,
-        "total_slots": total_slots,
-        "per_slot_interest_share": per_slot_interest_share,
         "total_group_balance": total_group_balance,
         "active_loans_amount": active_loans_amount,
         "active_loans_count": active_loans_count,
@@ -128,8 +113,8 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
     result = await db.users.aggregate(pipeline).to_list(1)
     total_development = result[0]["total"] if result else 0
     
-    # Total interest earned
-    total_interest = await calculate_total_interest_earned()
+    # Interest received through loan repayments
+    total_interest = await calculate_total_interest_received()
     
     # Total late fees
     total_late_fees = await calculate_total_late_fees()
@@ -188,7 +173,7 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
         "breakdown": {
             "savings": {"amount": total_savings, "label": "Member Savings"},
             "development": {"amount": total_development, "label": "Development Fund"},
-            "interest": {"amount": total_interest, "label": "Loan Interest"},
+            "interest": {"amount": total_interest, "label": "Loan Interest Received"},
             "late_fees": {"amount": total_late_fees, "label": "Late Fees"},
             "petty_cash": {"amount": -total_petty_cash, "label": "Petty Cash (Expenses)"}
         }
