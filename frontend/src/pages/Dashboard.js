@@ -251,6 +251,7 @@ const Dashboard = () => {
   const [shopHeroPosterDrafts, setShopHeroPosterDrafts] = useState([]);
   const [shopHeroPosterUploading, setShopHeroPosterUploading] = useState(false);
   const [shopHeroPosterDeletingUrl, setShopHeroPosterDeletingUrl] = useState(null);
+  const [showWhatsAppGroupButton, setShowWhatsAppGroupButton] = useState(true);
 
   useEffect(() => {
     const timer = window.setInterval(() => setCountdownNow(Date.now()), 60 * 1000);
@@ -6606,18 +6607,33 @@ return (
           </div>
         )}
       </main>
-      <a
-        href="https://chat.whatsapp.com/EBGlr8vO8eA5dey2q5Qh91?s=sh&p=a&iam=2"
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label="Join the Class One Savings WhatsApp group"
-        data-testid="whatsapp-group-link"
-        className="fixed right-4 z-40 inline-flex items-center gap-2 rounded-full bg-[#25D366] px-4 py-3 font-semibold text-white shadow-lg transition-colors hover:bg-[#1FAE53] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] focus-visible:ring-offset-2"
-        style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 4.5rem)' }}
-      >
-        <MessageCircle className="h-5 w-5" aria-hidden="true" />
-        <span>Join WhatsApp Group</span>
-      </a>
+      {showWhatsAppGroupButton && (
+        <div
+          className="fixed right-3 z-40 sm:right-4"
+          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 4.5rem)' }}
+        >
+          <a
+            href="https://chat.whatsapp.com/EBGlr8vO8eA5dey2q5Qh91?s=sh&p=a&iam=2"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Join the Class One Savings WhatsApp group"
+            data-testid="whatsapp-group-link"
+            className="inline-flex items-center gap-2 rounded-full bg-[#25D366] py-3 pl-4 pr-11 font-semibold text-white shadow-lg transition-colors hover:bg-[#1FAE53] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] focus-visible:ring-offset-2"
+          >
+            <MessageCircle className="h-5 w-5" aria-hidden="true" />
+            <span className="hidden sm:inline">Join WhatsApp Group</span>
+            <span className="sm:hidden">WhatsApp</span>
+          </a>
+          <button
+            type="button"
+            onClick={() => setShowWhatsAppGroupButton(false)}
+            aria-label="Close WhatsApp group button"
+            className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-black/15 text-white transition-colors hover:bg-black/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       <AdminTableFloatingScrollbar />
     </div>
   );
