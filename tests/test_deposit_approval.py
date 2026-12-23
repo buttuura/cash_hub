@@ -314,7 +314,7 @@ def test_premium_late_deposit_splits_savings_development_and_penalty(server_modu
     response = asyncio.run(server_module.approve_deposit(approval, user={"id": "admin-1"}))
 
     assert response["message"] == "Deposit approved"
-    assert member["total_savings"] == 52000
+    assert member["total_savings"] == 50000
     assert member["development_fund"] == 3000
     assert member["total_late_fees"] == 3000
     assert deposit["late_fee_amount"] == 3000
@@ -325,8 +325,14 @@ def test_premium_late_deposit_splits_savings_development_and_penalty(server_modu
     ("day", "amount", "accepted"),
     [(5, 55000, True), (15, 58000, True), (15, 55000, False), (21, 58000, False)],
 )
-def test_premium_savings_request_enforces_due_window(server_module, day, amount, accepted):
+def test_premium_savings_request_enforces_due_window(server_module, day, amount, accepted, monkeypatch):
     import backend.routes.deposits as deposits_route
+
+    monkeypatch.setattr(
+        deposits_route,
+        "get_member_financial_period_status",
+        AsyncMock(return_value={"is_open": True, "message": ""}),
+    )
 
     class FixedDatetime(datetime):
         @classmethod
@@ -345,6 +351,8 @@ def test_premium_savings_request_enforces_due_window(server_module, day, amount,
     server_module.db.deposits.insert_one = AsyncMock(
         return_value=Mock(inserted_id=ObjectId())
     )
+    server_module.db.loans = Mock()
+    server_module.db.loans.find_one = AsyncMock(return_value=None)
     server_module.send_push_to_roles = AsyncMock()
     server_module.send_push_to_users = AsyncMock()
     deposit = server_module.DepositRequest(amount=amount, deposit_type="savings")
@@ -551,6 +559,9 @@ def test_treasurer_deposit_for_member_is_approved_and_credited_immediately(serve
     server_module.db.deposits = deposits
     server_module.db.users = FakeUsersCollection()
     server_module.db.loans = FakeLoansCollection()
+    server_module.get_member_financial_period_status = AsyncMock(
+        return_value={"is_open": True, "message": ""}
+    )
 
     with (
         patch.object(server_module.manager, "broadcast_to_seller", new=AsyncMock()) as broadcast,

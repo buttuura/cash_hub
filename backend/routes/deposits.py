@@ -29,6 +29,9 @@ async def batch_delete_deposits(data: BatchOrderDelete, user: dict = Depends(req
         if deposit.get("status") == "approved" and deposit.get("deposit_type") in ["quick_loan_payment", "loan_payment", "interest_payment"]:
             errors.append({"id": deposit_id, "error": "Approved loan repayments cannot be deleted"})
             continue
+        if deposit.get("status") == "approved" and float(deposit.get("arrears_amount_applied") or 0) > 0:
+            errors.append({"id": deposit_id, "error": "Savings deposits applied to auto-loan arrears cannot be deleted"})
+            continue
         # If approved, reverse balance changes
         if deposit.get("status") == "approved":
             if deposit.get("deposit_type") == "development_fee":
@@ -40,12 +43,19 @@ async def batch_delete_deposits(data: BatchOrderDelete, user: dict = Depends(req
                 # Reverse only what was actually applied at approval time
                 late_fee_amount = deposit.get("late_fee_amount", deposit.get("late_fee", 0)) if deposit.get("late_fee_applied", False) else 0
                 development_fee_amount = deposit.get("development_fee_amount", 0) or 0
-                savings_amount = max(0, deposit["amount"] - late_fee_amount - development_fee_amount)
+                petty_cash_amount = float(deposit.get("petty_cash_amount") or 0)
+                savings_amount = float(
+                    deposit.get("savings_amount")
+                    if deposit.get("savings_amount") is not None
+                    else max(0, deposit["amount"] - late_fee_amount - development_fee_amount - petty_cash_amount)
+                )
                 balance_updates = {"total_savings": -savings_amount}
                 if late_fee_amount:
                     balance_updates["total_late_fees"] = -late_fee_amount
                 if development_fee_amount:
                     balance_updates["development_fund"] = -development_fee_amount
+                if petty_cash_amount:
+                    balance_updates["petty_cash_balance"] = -petty_cash_amount
                 await db.users.update_one(
                     {"_id": ObjectId(deposit["user_id"])},
                     {"$inc": balance_updates}
@@ -80,6 +90,12 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
     
     if deposit_type not in allowed_deposit_types:
         raise HTTPException(status_code=400, detail="Invalid deposit type")
+    if (target_user.get("membership_type") or "").lower() == "seller":
+        raise HTTPException(status_code=403, detail="Seller accounts do not participate in group savings or loan payments")
+    if deposit_type == "savings":
+        financial_period = await get_member_financial_period_status()
+        if not financial_period["is_open"]:
+            raise HTTPException(status_code=403, detail=financial_period["message"])
     
     # Calculate late fee if applicable
     today = datetime.now(UGANDA_TIMEZONE)
@@ -87,18 +103,27 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
     late_fee = 0
     num_slots = target_user.get("max_guarantees", MAX_GUARANTEES_PER_MEMBER)
     premium_savings_rule = (
-        target_user.get("membership_type") == "premium"
+        (target_user.get("membership_type") or "").lower() == "premium"
         and target_user.get("role") not in ["super_admin", "treasurer"]
     )
+    has_auto_arrears = False
+    if premium_savings_rule:
+        has_auto_arrears = await db.loans.find_one({
+            "user_id": target_user["id"],
+            "auto_created": True,
+            "status": "approved",
+            "repaid": False,
+        }) is not None
     
     if deposit_type == "savings":
-        if premium_savings_rule and day_of_month > 20:
+        if premium_savings_rule and day_of_month > 20 and not has_auto_arrears:
             raise HTTPException(
                 status_code=400,
                 detail="Premium monthly savings are converted to an automatic loan after the 20th; submit a loan payment to clear it.",
             )
         minimum_required = (
-            get_premium_savings_due(day_of_month, num_slots)
+            1 if premium_savings_rule and has_auto_arrears
+            else get_premium_savings_due(day_of_month, num_slots)
             if premium_savings_rule
             else 500
         )
@@ -219,6 +244,8 @@ async def delete_deposit(deposit_id: str, user: dict = Depends(get_current_user)
 
     if deposit.get("status") == "approved" and deposit.get("deposit_type") in ["quick_loan_payment", "loan_payment", "interest_payment"]:
         raise HTTPException(status_code=400, detail="Approved loan repayments cannot be deleted")
+    if deposit.get("status") == "approved" and float(deposit.get("arrears_amount_applied") or 0) > 0:
+        raise HTTPException(status_code=400, detail="Savings deposits applied to auto-loan arrears cannot be deleted")
     
     # If approved, reverse the balance changes
     if deposit.get("status") == "approved":
@@ -230,13 +257,20 @@ async def delete_deposit(deposit_id: str, user: dict = Depends(get_current_user)
         elif deposit.get("deposit_type") == "savings":
             late_fee_amount = deposit.get("late_fee_amount", deposit.get("late_fee", 0)) if deposit.get("late_fee_applied", False) else 0
             development_fee_amount = deposit.get("development_fee_amount", 0) or 0
-            savings_amount = max(0, deposit["amount"] - late_fee_amount - development_fee_amount)
+            petty_cash_amount = float(deposit.get("petty_cash_amount") or 0)
+            savings_amount = float(
+                deposit.get("savings_amount")
+                if deposit.get("savings_amount") is not None
+                else max(0, deposit["amount"] - late_fee_amount - development_fee_amount - petty_cash_amount)
+            )
 
             balance_updates = {"total_savings": -savings_amount}
             if late_fee_amount > 0:
                 balance_updates["total_late_fees"] = -late_fee_amount
             if development_fee_amount > 0:
                 balance_updates["development_fund"] = -development_fee_amount
+            if petty_cash_amount > 0:
+                balance_updates["petty_cash_balance"] = -petty_cash_amount
 
             await db.users.update_one(
                 {"_id": ObjectId(deposit["user_id"])},

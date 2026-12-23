@@ -12,6 +12,26 @@ for _name in dir(_shared):
         globals()[_name] = getattr(_shared, _name)
 
 
+@api_router.put("/admin/member-financial-period")
+async def update_member_financial_period(
+    period: MemberFinancialPeriodUpdate,
+    user: dict = Depends(require_treasurer),
+):
+    if period.end_date < period.start_date:
+        raise HTTPException(status_code=400, detail="End date must be on or after the start date")
+    await db.settings.update_one(
+        {"key": "member_financial_period"},
+        {"$set": {
+            "start_date": period.start_date.isoformat(),
+            "end_date": period.end_date.isoformat(),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_by": user["id"],
+        }},
+        upsert=True,
+    )
+    return await get_member_financial_period_status()
+
+
 @api_router.get("/admin/projects")
 async def admin_list_projects(user: dict = Depends(require_admin)):
     """Return all projects including DB `_id` (as `db_id`) for admin operations."""
@@ -196,17 +216,6 @@ async def set_max_guarantees(data: MaxGuaranteesUpdate, user: dict = Depends(req
         {"$set": {"max_guarantees": data.max_guarantees}}
     )
     return {"message": f"Max guarantees updated to {data.max_guarantees}"}
-
-
-@api_router.post("/admin/update-group-balance")
-async def update_group_balance(data: GroupBalanceUpdate, user: dict = Depends(require_treasurer)):
-    """Treasurer can reset/edit total group balance (for year end)"""
-    await db.settings.update_one(
-        {"key": "group_balance"},
-        {"$set": {"value": data.new_balance, "updated_at": datetime.now(timezone.utc).isoformat(), "reason": data.reason}},
-        upsert=True
-    )
-    return {"message": f"Group balance updated to {data.new_balance}"}
 
 
 @api_router.post("/admin/announcement")

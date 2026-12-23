@@ -30,7 +30,7 @@ import jwt
 from uuid import uuid4
 from pydantic import BaseModel, Field, EmailStr, field_validator
 from typing import List, Optional
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 import anyio
 import cloudinary
 import cloudinary.uploader
@@ -91,7 +91,8 @@ VAPID_CLAIMS_EMAIL = os.environ.get('VAPID_CLAIMS_EMAIL', 'mailto:admin@c1group.
 if not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
     logger.warning('VAPID keys are not configured; background Web Push notifications are disabled.')
 UGANDA_TIMEZONE = timezone(timedelta(hours=3))
-MONTHLY_SAVINGS = 52000
+MONTHLY_SAVINGS = 50000
+PREMIUM_PETTY_CASH_PER_SLOT = 2000
 DEVELOPMENT_FEE = 3000
 LATE_FEE_PER_POSITION = 3000
 MAX_LOAN_AMOUNT = 600000
@@ -189,6 +190,10 @@ class LoanRequest(BaseModel):
     guarantor_id: str
     reason: Optional[str] = None
 
+class MemberFinancialPeriodUpdate(BaseModel):
+    start_date: date
+    end_date: date
+
 class AdminLoanCreate(BaseModel):
     member_id: str
     amount: float
@@ -243,10 +248,6 @@ class TransactionApproval(BaseModel):
     approved: bool
     deduct_late_fee: Optional[bool] = None
     notes: Optional[str] = None
-
-class GroupBalanceUpdate(BaseModel):
-    new_balance: float
-    reason: str
 
 class LeavingRequest(BaseModel):
     reason: Optional[str] = None
@@ -794,10 +795,193 @@ def calculate_late_fee(day_of_month: int, num_slots: int) -> float:
     return num_slots * LATE_FEE_PER_POSITION
 
 def get_premium_savings_due(day_of_month: int, num_slots: int) -> float:
-    amount_per_slot = MONTHLY_SAVINGS + DEVELOPMENT_FEE
+    amount_per_slot = MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE
     if day_of_month > 10:
         amount_per_slot += LATE_FEE_PER_POSITION
     return amount_per_slot * num_slots
+
+def is_interest_member(member: dict) -> bool:
+    return (
+        (member.get('membership_type') or '').strip().lower() in {'premium', 'ordinary'}
+        and member.get('role') not in {'seller', 'super_admin', 'treasurer'}
+    )
+
+def calculate_interest_share_allocations(members: list[dict], pool: float) -> tuple[list[dict], float]:
+    eligible = []
+    for member in members:
+        if not is_interest_member(member):
+            continue
+        member_type = member.get('membership_type', '').strip().lower()
+        if member_type == 'premium':
+            slots = max(0, int(member.get('max_guarantees', MAX_GUARANTEES_PER_MEMBER) or 0))
+            weight = MONTHLY_SAVINGS * slots
+        else:
+            weight = max(0.0, float(member.get('total_savings') or 0))
+        if weight > 0:
+            eligible.append((member, member_type, weight))
+
+    total_weight = sum(weight for _, _, weight in eligible)
+    if total_weight <= 0:
+        return [], 0.0
+
+    pool_cents = max(0, int(round(float(pool or 0) * 100)))
+    raw_shares = [pool_cents * weight / total_weight for _, _, weight in eligible]
+    allocated_cents = [math.floor(share) for share in raw_shares]
+    remainder = pool_cents - sum(allocated_cents)
+    remainder_order = sorted(
+        range(len(eligible)),
+        key=lambda index: (-(raw_shares[index] - allocated_cents[index]), str(eligible[index][0].get('_id') or eligible[index][0].get('id') or '')),
+    )
+    for index in remainder_order[:remainder]:
+        allocated_cents[index] += 1
+
+    allocations = []
+    for (member, member_type, weight), interest_cents in zip(eligible, allocated_cents):
+        allocations.append({
+            'member_id': str(member.get('_id') or member.get('id')),
+            'member_name': member.get('name') or '',
+            'member_type': member_type,
+            'member_savings_used': weight,
+            'interest_earned': interest_cents / 100,
+        })
+    return allocations, total_weight
+
+async def record_loan_interest_collection(
+    user_id: str,
+    amount: float,
+    source_id: str,
+    member_type: Optional[str] = None,
+    kind: str = 'loan_interest',
+) -> bool:
+    if float(amount or 0) <= 0:
+        return False
+    normalized_type = (member_type or '').strip().lower()
+    if not normalized_type:
+        if not is_valid_object_id(user_id):
+            return False
+        member = await db.users.find_one({'_id': ObjectId(user_id)}, {'membership_type': 1, 'role': 1})
+        if not member or not is_interest_member(member):
+            return False
+        normalized_type = member.get('membership_type', '').strip().lower()
+    if normalized_type not in {'premium', 'ordinary'}:
+        return False
+    now = datetime.now(UGANDA_TIMEZONE)
+    await db.loan_interest_collections.update_one(
+        {'_id': str(source_id)},
+        {'$setOnInsert': {
+            'user_id': str(user_id),
+            'member_type': normalized_type,
+            'amount': round(float(amount), 2),
+            'month': now.strftime('%Y-%m'),
+            'kind': kind,
+            'collected_at': now.isoformat(),
+        }},
+        upsert=True,
+    )
+    return True
+
+async def distribute_monthly_interest(month: str) -> dict:
+    if not re.fullmatch(r'\d{4}-\d{2}', month or ''):
+        raise ValueError('Interest distribution month must use YYYY-MM format')
+    existing_run = await db.interest_distribution_runs.find_one({'_id': month})
+    if existing_run and existing_run.get('status') == 'completed':
+        return {'month': month, 'already_distributed': True, 'pool': existing_run.get('pool', 0)}
+
+    collections = await db.loan_interest_collections.find({'month': month}).to_list(10000)
+    pool = round(sum(float(item.get('amount') or 0) for item in collections), 2)
+    members = await db.users.find({
+        'role': {'$nin': ['super_admin', 'treasurer']},
+        'membership_type': {'$in': ['premium', 'ordinary']},
+    }).to_list(10000)
+    allocations, total_weight = calculate_interest_share_allocations(members, pool)
+    shared_at = datetime.now(UGANDA_TIMEZONE).isoformat()
+
+    await db.interest_distribution_runs.update_one(
+        {'_id': month},
+        {'$setOnInsert': {'month': month, 'created_at': shared_at}},
+        upsert=True,
+    )
+    for allocation in allocations:
+        member_id = allocation['member_id']
+        if not is_valid_object_id(member_id):
+            logger.error('Skipping interest distribution for member with invalid id: %s', member_id)
+            continue
+        await db.users.update_one(
+            {'_id': ObjectId(member_id), 'interest_distribution_months': {'$ne': month}},
+            {
+                '$inc': {'total_savings': allocation['interest_earned']},
+                '$addToSet': {'interest_distribution_months': month},
+            },
+        )
+        await db.interest_distributions.update_one(
+            {'_id': f'{month}:{member_id}'},
+            {'$setOnInsert': {
+                'month': month,
+                'pool': pool,
+                'total_weighted_savings': total_weight,
+                'member_id': member_id,
+                'member_name': allocation['member_name'],
+                'member_type': allocation['member_type'],
+                'member_savings_used': allocation['member_savings_used'],
+                'interest_earned': allocation['interest_earned'],
+                'date_shared': shared_at,
+            }},
+            upsert=True,
+        )
+    await db.interest_distribution_runs.update_one(
+        {'_id': month},
+        {'$set': {
+            'month': month,
+            'pool': pool,
+            'total_weighted_savings': total_weight,
+            'status': 'completed',
+            'date_shared': shared_at,
+        }},
+    )
+    return {
+        'month': month,
+        'pool': pool,
+        'total_weighted_savings': total_weight,
+        'members_shared': len(allocations),
+        'already_distributed': False,
+    }
+
+async def distribute_previous_month_interest() -> dict:
+    now = datetime.now(UGANDA_TIMEZONE)
+    if now.day != 3:
+        return {'distributed': False, 'reason': 'Interest distribution runs on the 3rd'}
+    previous_month = (now.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
+    result = await distribute_monthly_interest(previous_month)
+    return {'distributed': True, **result}
+
+async def get_member_financial_period_status(on_date: Optional[date] = None) -> dict:
+    period = await db.settings.find_one({'key': 'member_financial_period'})
+    if not period:
+        return {
+            'start_date': None,
+            'end_date': None,
+            'is_open': False,
+            'message': 'Savings deposits and loan requests are closed until the Treasurer sets the dates.',
+        }
+
+    start_date = date.fromisoformat(period['start_date'])
+    end_date = date.fromisoformat(period['end_date'])
+    today = on_date or datetime.now(UGANDA_TIMEZONE).date()
+    if today < start_date:
+        message = f'Savings deposits and loan requests open on {start_date.isoformat()}.'
+        is_open = False
+    elif today > end_date:
+        message = f'Savings deposits and loan requests closed on {end_date.isoformat()}.'
+        is_open = False
+    else:
+        message = f'Savings deposits and loan requests are open through {end_date.isoformat()}.'
+        is_open = True
+    return {
+        'start_date': start_date.isoformat(),
+        'end_date': end_date.isoformat(),
+        'is_open': is_open,
+        'message': message,
+    }
 
 def normalize_phone(phone: str) -> Optional[str]:
     digits = re.sub('\\D', '', phone or '')
@@ -921,9 +1105,32 @@ def get_loan_outstanding_balance(loan: dict) -> float:
             stored_balance = max(0, float(stored_balance) - repaid)
     return float(stored_balance or 0)
 
+def split_loan_payment(loan: dict, payment: float, outstanding_balance: float) -> dict:
+    amount = float(loan.get('amount') or 0)
+    amount_repaid = float(loan.get('amount_repaid') or 0)
+    interest_repaid = float(loan.get('interest_repaid') or 0)
+    principal_repaid = float(loan.get('principal_repaid', max(0.0, amount_repaid - interest_repaid)) or 0)
+    principal_balance = max(0.0, float(loan.get('principal_balance', amount - principal_repaid) or 0))
+    interest_balance = max(
+        0.0,
+        float(loan.get('interest_balance', max(0.0, outstanding_balance - principal_balance)) or 0),
+    )
+    applied = min(float(payment), max(0.0, float(outstanding_balance)))
+    interest_paid = min(applied, interest_balance)
+    principal_paid = min(max(0.0, applied - interest_paid), principal_balance)
+    unapplied = max(0.0, applied - interest_paid - principal_paid)
+    interest_paid += unapplied
+    return {
+        'applied': applied,
+        'interest_paid': interest_paid,
+        'principal_paid': principal_paid,
+        'interest_balance': max(0.0, interest_balance - interest_paid),
+        'principal_balance': max(0.0, principal_balance - principal_paid),
+    }
+
 async def accrue_loan_interest_on_db(loan: dict) -> dict:
     """Accrue monthly interest on an approved outstanding loan balance."""
-    if loan.get('status') != 'approved' or loan.get('repaid'):
+    if loan.get('status') != 'approved' or loan.get('repaid') or loan.get('auto_created'):
         return loan
     approved_at = loan.get('approved_at')
     if not approved_at:
@@ -943,8 +1150,25 @@ async def accrue_loan_interest_on_db(loan: dict) -> dict:
     principal = float(loan.get('amount', 0) or 0)
     interest = calculate_loan_interest(principal, total_months_elapsed, months_to_accrue)
     new_balance = current_balance + interest
+    principal_repaid = float(loan.get('principal_repaid', max(
+        0.0,
+        float(loan.get('amount_repaid') or 0) - float(loan.get('interest_repaid') or 0),
+    )))
+    principal_balance = max(0.0, principal - principal_repaid)
+    current_interest_balance = float(
+        loan.get('interest_balance', max(0.0, current_balance - principal_balance)) or 0
+    )
     update_fields = {'outstanding_balance': new_balance, 'last_interest_accrual_at': datetime.now(timezone.utc).isoformat()}
-    await db.loans.update_one({'_id': ObjectId(loan['_id'])}, {'$set': update_fields})
+    await db.loans.update_one(
+        {'_id': ObjectId(loan['_id'])},
+        {'$set': {
+            **update_fields,
+            'principal_balance': principal_balance,
+            'interest_balance': current_interest_balance + interest,
+        }},
+    )
+    loan['interest_balance'] = current_interest_balance + interest
+    loan['principal_balance'] = principal_balance
     loan.update(update_fields)
     return loan
 
@@ -1008,13 +1232,16 @@ async def check_can_leave_group(member_id: str) -> dict:
 async def check_and_create_auto_loan(member_id: str, check_date: Optional[datetime] = None) -> dict:
     """Create this month's auto-loan when a premium member misses the savings deadline."""
     today = check_date or datetime.now(UGANDA_TIMEZONE)
+    financial_period = await get_member_financial_period_status(today.date())
+    if not financial_period['is_open']:
+        return {'auto_loan_created': False, 'reason': financial_period['message']}
     day_of_month = today.day
     if day_of_month <= 20:
         return {'auto_loan_created': False, 'reason': 'Not after 20th of month'}
     member = await db.users.find_one({'_id': ObjectId(member_id)})
     if not member:
         return {'auto_loan_created': False, 'reason': 'Member not found'}
-    if member.get('membership_type') != 'premium' or member.get('role') in ['super_admin', 'treasurer']:
+    if (member.get('membership_type') or '').lower() != 'premium' or member.get('role') in ['seller', 'super_admin', 'treasurer']:
         return {'auto_loan_created': False, 'reason': 'Member is not premium'}
     num_slots = int(member.get('max_guarantees') or MAX_GUARANTEES_PER_MEMBER)
     existing_auto_loan = await db.loans.find_one({'user_id': member_id, 'auto_created': True, 'month': today.strftime('%Y-%m')})
@@ -1026,7 +1253,10 @@ async def check_and_create_auto_loan(member_id: str, check_date: Optional[dateti
         'status': 'approved',
         'month': today.strftime('%Y-%m'),
     }).to_list(1000)
-    total_savings_paid = sum(float(deposit.get('amount') or 0) for deposit in approved_deposits)
+    total_savings_paid = sum(
+        float(deposit.get('monthly_contribution_amount', deposit.get('amount', 0)) or 0)
+        for deposit in approved_deposits
+    )
     required_amount = get_premium_savings_due(10, num_slots)
     if total_savings_paid >= required_amount:
         return {'auto_loan_created': False, 'reason': 'Member already paid this month'}
@@ -1034,12 +1264,14 @@ async def check_and_create_auto_loan(member_id: str, check_date: Optional[dateti
     auto_loan_amount = get_premium_savings_due(11, num_slots)
     development_fee_amount = DEVELOPMENT_FEE * num_slots
     savings_amount = MONTHLY_SAVINGS * num_slots
+    petty_cash_amount = PREMIUM_PETTY_CASH_PER_SLOT * num_slots
     late_fee_amount = LATE_FEE_PER_POSITION * num_slots
-    initial_interest = auto_loan_amount * LOAN_INTEREST_NORMAL
+    initial_interest = 1740 * num_slots
     approved_at = today.isoformat()
     loan_doc = {
         'user_id': member_id,
         'user_name': member['name'],
+        'loan_name': f"Auto-Loan {today.strftime('%B %Y')}",
         'amount': auto_loan_amount,
         'guarantor_id': None,
         'status': 'approved',
@@ -1047,6 +1279,7 @@ async def check_and_create_auto_loan(member_id: str, check_date: Optional[dateti
         'month': today.strftime('%Y-%m'),
         'num_slots': num_slots,
         'savings_amount': savings_amount,
+        'petty_cash_amount': petty_cash_amount,
         'development_fee_amount': development_fee_amount,
         'late_fee_amount': late_fee_amount,
         'auto_settlement_applied': False,
@@ -1055,6 +1288,10 @@ async def check_and_create_auto_loan(member_id: str, check_date: Optional[dateti
         'initial_total_due': auto_loan_amount + initial_interest,
         'repaid': False,
         'amount_repaid': 0,
+        'principal_repaid': 0,
+        'interest_repaid': 0,
+        'principal_balance': auto_loan_amount,
+        'interest_balance': initial_interest,
         'outstanding_balance': auto_loan_amount + initial_interest,
         'due_date': (today + timedelta(days=120)).isoformat(),
         'created_at': today.isoformat(),
@@ -1072,7 +1309,7 @@ async def auto_convert_unpaid_premium_members() -> dict:
         return {'auto_loans_created': 0, 'reason': 'Not the 21st of the month'}
     members = await db.users.find({
         'membership_type': 'premium',
-        'role': {'$nin': ['super_admin', 'treasurer']},
+        'role': {'$nin': ['seller', 'super_admin', 'treasurer']},
     }).to_list(1000)
     created = 0
     for member in members:
@@ -1095,15 +1332,24 @@ async def credit_auto_loan_contribution(loan: dict) -> bool:
         return False
     num_slots = int(loan.get('num_slots') or MAX_GUARANTEES_PER_MEMBER)
     savings_amount = float(loan.get('savings_amount') or MONTHLY_SAVINGS * num_slots)
+    petty_cash_amount = float(loan.get('petty_cash_amount') or PREMIUM_PETTY_CASH_PER_SLOT * num_slots)
     development_fee_amount = float(loan.get('development_fee_amount') or DEVELOPMENT_FEE * num_slots)
     late_fee_amount = float(loan.get('late_fee_amount') or LATE_FEE_PER_POSITION * num_slots)
     await db.users.update_one(
         {'_id': ObjectId(loan['user_id'])},
         {'$inc': {
             'total_savings': savings_amount,
+            'petty_cash_balance': petty_cash_amount,
             'development_fund': development_fee_amount,
             'total_late_fees': late_fee_amount,
         }},
+    )
+    await record_loan_interest_collection(
+        loan['user_id'],
+        float(loan.get('initial_interest') or 1740 * num_slots),
+        f"auto-loan-settlement:{loan['_id']}",
+        member_type='premium',
+        kind='auto_loan_interest',
     )
     return True
 
@@ -1210,6 +1456,65 @@ async def get_monthly_late_fee_applied(user_id: str, month: str) -> float:
         for deposit in deposits
     )
 
+async def get_monthly_petty_cash_applied(user_id: str, month: str) -> float:
+    deposits = await db.deposits.find({
+        'user_id': user_id,
+        'month': month,
+        'status': 'approved',
+        'petty_cash_amount': {'$gt': 0},
+    }).to_list(1000)
+    deposit_amount = sum(float(deposit.get('petty_cash_amount') or 0) for deposit in deposits)
+    settled_auto_loans = await db.loans.find({
+        'user_id': user_id,
+        'month': month,
+        'auto_created': True,
+        'auto_settlement_applied': True,
+    }).to_list(1000)
+    auto_loan_amount = sum(float(loan.get('petty_cash_amount') or 0) for loan in settled_auto_loans)
+    return deposit_amount + auto_loan_amount
+
+async def apply_loan_payment(loan: dict, payment: float, source_id: str) -> float:
+    loan = await accrue_loan_interest_on_db(loan)
+    outstanding_balance = get_loan_outstanding_balance(loan)
+    payment_split = split_loan_payment(loan, payment, outstanding_balance)
+    if payment_split['applied'] <= 0:
+        return 0
+    new_balance = max(0, outstanding_balance - payment_split['applied'])
+    repaid = new_balance <= 0
+    await db.loans.update_one(
+        {'_id': ObjectId(loan['_id'])},
+        {
+            '$set': {
+                'outstanding_balance': new_balance,
+                'interest_balance': payment_split['interest_balance'],
+                'principal_balance': payment_split['principal_balance'],
+                'repaid': repaid,
+                'repaid_at': datetime.now(timezone.utc).isoformat() if repaid else None,
+                'status': 'repaid' if repaid else 'approved',
+            },
+            '$inc': {
+                'amount_repaid': payment_split['applied'],
+                'principal_repaid': payment_split['principal_paid'],
+                'interest_repaid': payment_split['interest_paid'],
+            },
+        },
+    )
+    if loan.get('auto_created'):
+        if repaid:
+            await credit_auto_loan_contribution(loan)
+    elif payment_split['interest_paid'] > 0:
+        await record_loan_interest_collection(
+            loan['user_id'],
+            payment_split['interest_paid'],
+            f'{source_id}:{loan["_id"]}',
+        )
+    if repaid and loan.get('guarantor_id'):
+        await db.users.update_one(
+            {'_id': ObjectId(loan['guarantor_id'])},
+            {'$inc': {'guarantees_given': -1}},
+        )
+    return payment_split['applied']
+
 async def _process_deposit_approval(approval: TransactionApproval, user: dict):
     deposit = await db.deposits.find_one({'_id': ObjectId(approval.transaction_id)})
     if not deposit:
@@ -1247,6 +1552,14 @@ async def _process_deposit_approval(approval: TransactionApproval, user: dict):
         update_fields['amount_applied'] = quick_loan_payment
         update_fields['quick_loan_balance_before'] = quick_loan_balance
         update_fields['quick_loan_balance_after'] = max(0, quick_loan_balance - quick_loan_payment)
+        principal_remaining = max(
+            0.0,
+            float(quick_loan.get('amount') or 0) - float(quick_loan.get('amount_repaid') or 0),
+        )
+        quick_loan_interest_paid = min(
+            quick_loan_payment,
+            max(0.0, quick_loan_balance - principal_remaining),
+        )
     await db.deposits.update_one({'_id': ObjectId(approval.transaction_id)}, {'$set': update_fields})
     if approval.approved:
         if deposit.get('deposit_type') == 'development_fee':
@@ -1255,47 +1568,70 @@ async def _process_deposit_approval(approval: TransactionApproval, user: dict):
             new_balance = max(0, quick_loan_balance - quick_loan_payment)
             await db.quick_loans.update_one(quick_loan_query, {'$set': {'outstanding_balance': new_balance, 'repaid': new_balance <= 0, 'repaid_at': datetime.now(timezone.utc).isoformat() if new_balance <= 0 else None, 'status': 'repaid' if new_balance <= 0 else 'approved'}, '$inc': {'amount_repaid': quick_loan_payment}})
             borrower_id = quick_loan.get('user_id')
+            if borrower_id and quick_loan_interest_paid > 0:
+                await record_loan_interest_collection(
+                    borrower_id,
+                    quick_loan_interest_paid,
+                    f'quick-loan-payment:{approval.transaction_id}',
+                )
             payer_id = deposit.get('user_id')
             if borrower_id and borrower_id != payer_id:
                 await send_push_to_users([borrower_id], {'id': f'quick-loan-repayment-status-{approval.transaction_id}', 'type': 'transaction_update', 'title': f'Quick loan repayment {new_status}', 'body': f'UGX {quick_loan_payment:,.0f} repayment for your quick loan was {new_status}. Outstanding balance: UGX {new_balance:,.0f}.', 'url': '/dashboard'})
         elif deposit.get('deposit_type') in ['loan_payment', 'interest_payment']:
             user_loans = await db.loans.find({'user_id': deposit['user_id'], 'status': 'approved', 'repaid': False}).to_list(100)
+            user_loans.sort(key=lambda loan: (
+                0 if loan.get('auto_created') else 1,
+                loan.get('month') or loan.get('created_at') or '',
+            ))
             remaining_payment = deposit['amount']
             for loan in user_loans:
                 if remaining_payment <= 0:
                     break
-                loan = await accrue_loan_interest_on_db(loan)
-                outstanding_balance = get_loan_outstanding_balance(loan)
-                if outstanding_balance <= 0:
-                    await db.loans.update_one({'_id': ObjectId(loan['_id'])}, {'$set': {'repaid': True, 'repaid_at': datetime.now(timezone.utc).isoformat(), 'status': 'repaid'}})
-                    await credit_auto_loan_contribution(loan)
-                    if loan.get('guarantor_id'):
-                        await db.users.update_one({'_id': ObjectId(loan['guarantor_id'])}, {'$inc': {'guarantees_given': -1}})
-                    continue
-                payment_to_apply = min(remaining_payment, outstanding_balance)
-                new_balance = max(0, outstanding_balance - payment_to_apply)
-                update_obj = {'$set': {'outstanding_balance': new_balance}, '$inc': {'amount_repaid': payment_to_apply}}
-                if new_balance <= 0:
-                    update_obj['$set'].update({'repaid': True, 'repaid_at': datetime.now(timezone.utc).isoformat(), 'status': 'repaid'})
-                await db.loans.update_one({'_id': ObjectId(loan['_id'])}, update_obj)
-                if new_balance <= 0:
-                    await credit_auto_loan_contribution(loan)
-                    if loan.get('guarantor_id'):
-                        await db.users.update_one({'_id': ObjectId(loan['guarantor_id'])}, {'$inc': {'guarantees_given': -1}})
+                payment_to_apply = await apply_loan_payment(
+                    loan,
+                    remaining_payment,
+                    f'deposit:{approval.transaction_id}',
+                )
                 remaining_payment -= payment_to_apply
             if remaining_payment > 0:
                 await db.users.update_one({'_id': ObjectId(deposit['user_id'])}, {'$inc': {'total_savings': remaining_payment}})
         else:
-            deduct_late_fee = deduct_late_fee and deposit.get('late_fee', 0) > 0
             member = await db.users.find_one({'_id': ObjectId(deposit['user_id'])})
+            remaining_payment = float(deposit.get('amount') or 0)
+            is_premium_member = member and (member.get('membership_type') or '').lower() == 'premium'
+            if is_premium_member and deposit.get('deposit_type') == 'savings':
+                auto_loans = await db.loans.find({
+                    'user_id': deposit['user_id'],
+                    'auto_created': True,
+                    'status': 'approved',
+                    'repaid': False,
+                }).to_list(1000)
+                auto_loans.sort(key=lambda loan: (loan.get('month') or '', loan.get('created_at') or ''))
+                arrears_paid = 0.0
+                for loan in auto_loans:
+                    if remaining_payment <= 0:
+                        break
+                    applied = await apply_loan_payment(
+                        loan,
+                        remaining_payment,
+                        f'deposit:{approval.transaction_id}',
+                    )
+                    remaining_payment -= applied
+                    arrears_paid += applied
+                update_fields['arrears_amount_applied'] = arrears_paid
+                update_fields['monthly_contribution_amount'] = remaining_payment
+            else:
+                update_fields['monthly_contribution_amount'] = remaining_payment if deposit.get('deposit_type') == 'savings' else 0
+
+            deduct_late_fee = deduct_late_fee and deposit.get('late_fee', 0) > 0
             late_fee_amount = 0
             if deduct_late_fee:
                 num_slots = member.get('max_guarantees', MAX_GUARANTEES_PER_MEMBER) if member else MAX_GUARANTEES_PER_MEMBER
                 monthly_late_fee_cap = LATE_FEE_PER_POSITION * num_slots
                 monthly_late_fee_applied = await get_monthly_late_fee_applied(deposit['user_id'], deposit.get('month'))
                 remaining_late_fee_cap = max(0, monthly_late_fee_cap - monthly_late_fee_applied)
-                late_fee_amount = min(remaining_late_fee_cap, deposit.get('late_fee', 0), deposit['amount'])
-            remaining_after_late_fee = max(0, deposit['amount'] - late_fee_amount)
+                late_fee_amount = min(remaining_late_fee_cap, deposit.get('late_fee', 0), remaining_payment)
+            remaining_after_late_fee = max(0, remaining_payment - late_fee_amount)
             is_treasurer = member.get('role') in ['super_admin', 'treasurer'] if member else False
             if is_treasurer:
                 balance_updates = {'total_savings': remaining_after_late_fee}
@@ -1309,17 +1645,30 @@ async def _process_deposit_approval(approval: TransactionApproval, user: dict):
                 monthly_development_fee_applied = await get_monthly_development_fee_applied(deposit['user_id'], deposit.get('month'))
                 remaining_development_fee_cap = max(0, monthly_development_fee_cap - monthly_development_fee_applied)
                 development_fee_amount = min(remaining_development_fee_cap, remaining_after_late_fee)
-                savings_amount = max(0, remaining_after_late_fee - development_fee_amount)
+                remaining_after_development = max(0, remaining_after_late_fee - development_fee_amount)
+                petty_cash_amount = 0.0
+                if is_premium_member:
+                    petty_cash_cap = PREMIUM_PETTY_CASH_PER_SLOT * num_slots
+                    petty_cash_applied = await get_monthly_petty_cash_applied(deposit['user_id'], deposit.get('month'))
+                    petty_cash_amount = min(
+                        max(0, petty_cash_cap - petty_cash_applied),
+                        remaining_after_development,
+                    )
+                savings_amount = max(0, remaining_after_development - petty_cash_amount)
                 balance_updates = {'total_savings': savings_amount}
                 if late_fee_amount > 0:
                     balance_updates['total_late_fees'] = late_fee_amount
                 if development_fee_amount > 0:
                     balance_updates['development_fund'] = development_fee_amount
+                if petty_cash_amount > 0:
+                    balance_updates['petty_cash_balance'] = petty_cash_amount
             await db.users.update_one({'_id': ObjectId(deposit['user_id'])}, {'$inc': balance_updates})
             update_fields['development_fee_amount'] = development_fee_amount
             update_fields['development_fee_applied'] = development_fee_amount > 0
             update_fields['late_fee_amount'] = late_fee_amount
             update_fields['late_fee_applied'] = late_fee_amount > 0
+            update_fields['savings_amount'] = savings_amount
+            update_fields['petty_cash_amount'] = petty_cash_amount if not is_treasurer else 0
             await db.deposits.update_one({'_id': ObjectId(approval.transaction_id)}, {'$set': update_fields})
         member = await db.users.find_one({'_id': ObjectId(deposit['user_id'])})
         if member and member.get('total_savings', 0) >= MONTHLY_SAVINGS:
@@ -1436,21 +1785,33 @@ async def activate_matured_full_withdrawals():
         await send_push_to_users([withdrawal['user_id']], {'id': f"withdrawal-ready-{withdrawal['_id']}", 'type': 'transaction_update', 'title': 'Withdrawal sent for approval', 'body': 'Your 60-day notice period is complete. Your full-balance withdrawal is now awaiting treasurer approval.', 'url': '/dashboard'})
 
 async def calculate_total_interest_received() -> float:
-    """Calculate interest received through recorded loan repayments."""
-    total_interest = 0.0
-    loans = await db.loans.find({'status': {'$in': ['approved', 'repaid']}}).to_list(1000)
-    for loan in loans:
-        amount_repaid = float(loan.get('amount_repaid', 0) or 0)
-        principal = float(loan.get('amount', 0) or 0)
-        total_interest += max(0.0, amount_repaid - principal)
-    return total_interest
+    """Calculate interest actually collected from Premium and Ordinary members."""
+    pipeline = [
+        {'$match': {'member_type': {'$in': ['premium', 'ordinary']}}},
+        {'$group': {'_id': None, 'total': {'$sum': '$amount'}}},
+    ]
+    result = await db.loan_interest_collections.aggregate(pipeline).to_list(1)
+    return float(result[0]['total']) if result else 0.0
 
 async def calculate_total_late_fees() -> float:
     """Calculate total late fees collected"""
-    pipeline = [{'$match': {'status': 'approved', 'late_fee': {'$gt': 0}, 'late_fee_applied': True}}, {'$group': {'_id': None, 'total': {'$sum': '$late_fee'}}}]
+    eligible_members = await db.users.find({
+        'role': {'$nin': ['seller', 'super_admin', 'treasurer']},
+        'membership_type': {'$in': ['premium', 'ordinary']},
+    }, {'_id': 1}).to_list(10000)
+    eligible_ids = [str(member['_id']) for member in eligible_members]
+    pipeline = [
+        {'$match': {
+            'user_id': {'$in': eligible_ids},
+            'status': 'approved',
+            'late_fee_applied': True,
+        }},
+        {'$group': {'_id': None, 'total': {'$sum': '$late_fee_amount'}}},
+    ]
     result = await db.deposits.aggregate(pipeline).to_list(1)
     deposit_late_fees = result[0]['total'] if result else 0
     settled_auto_loans = await db.loans.find({
+        'user_id': {'$in': eligible_ids},
         'auto_created': True,
         'auto_settlement_applied': True,
     }).to_list(1000)
@@ -1465,6 +1826,65 @@ async def get_total_petty_cash_used() -> float:
     pipeline = [{'$group': {'_id': None, 'total': {'$sum': '$amount'}}}]
     result = await db.petty_cash.aggregate(pipeline).to_list(1)
     return result[0]['total'] if result else 0
+
+async def get_total_premium_petty_cash_balance() -> float:
+    members = await db.users.find({
+        'membership_type': 'premium',
+        'role': {'$nin': ['seller', 'super_admin', 'treasurer']},
+    }, {'petty_cash_balance': 1}).to_list(10000)
+    return sum(float(member.get('petty_cash_balance') or 0) for member in members)
+
+async def deduct_premium_petty_cash(amount: float) -> list[dict]:
+    members = await db.users.find({
+        'membership_type': 'premium',
+        'role': {'$nin': ['seller', 'super_admin', 'treasurer']},
+        'petty_cash_balance': {'$gt': 0},
+    }, {'name': 1, 'petty_cash_balance': 1}).to_list(10000)
+    balances = [max(0, int(round(float(member.get('petty_cash_balance') or 0) * 100))) for member in members]
+    amount_cents = int(round(float(amount) * 100))
+    available_cents = sum(balances)
+    if amount_cents > available_cents:
+        raise HTTPException(status_code=400, detail='Premium members do not have enough petty cash for this expense')
+    if amount_cents <= 0:
+        return []
+
+    raw_shares = [amount_cents * balance / available_cents for balance in balances]
+    shares = [math.floor(share) for share in raw_shares]
+    remainder = amount_cents - sum(shares)
+    remainder_order = sorted(
+        range(len(members)),
+        key=lambda index: (-(raw_shares[index] - shares[index]), str(members[index]['_id'])),
+    )
+    for index in remainder_order[:remainder]:
+        shares[index] += 1
+
+    deductions = []
+    applied = []
+    try:
+        for member, share_cents in zip(members, shares):
+            if share_cents <= 0:
+                continue
+            deduction = share_cents / 100
+            result = await db.users.update_one(
+                {'_id': member['_id'], 'petty_cash_balance': {'$gte': deduction}},
+                {'$inc': {'petty_cash_balance': -deduction}},
+            )
+            if result.matched_count != 1:
+                raise HTTPException(status_code=409, detail='Premium petty cash changed during expense processing; retry')
+            applied.append((member['_id'], deduction))
+            deductions.append({
+                'user_id': str(member['_id']),
+                'member_name': member.get('name') or '',
+                'amount': deduction,
+            })
+    except Exception:
+        for member_id, deduction in applied:
+            await db.users.update_one(
+                {'_id': member_id},
+                {'$inc': {'petty_cash_balance': deduction}},
+            )
+        raise
+    return deductions
 
 class PettyCashEntry(BaseModel):
     amount: float
@@ -1496,6 +1916,7 @@ async def startup_event():
         scheduler = AsyncIOScheduler()
         scheduler.add_job(accrue_interest_for_all_loans, 'cron', hour=0, minute=0, timezone='UTC')
         scheduler.add_job(auto_convert_unpaid_premium_members, 'cron', day=21, hour=0, minute=0, timezone=UGANDA_TIMEZONE)
+        scheduler.add_job(distribute_previous_month_interest, 'cron', day=3, hour=0, minute=5, timezone=UGANDA_TIMEZONE)
         scheduler.add_job(resend_unread_order_notifications, 'interval', seconds=60, max_instances=1, coalesce=True)
         scheduler.add_job(resend_pending_deposit_notifications, 'interval', seconds=60, max_instances=1, coalesce=True)
         scheduler.add_job(resend_pending_transaction_notifications, 'interval', seconds=60, max_instances=1, coalesce=True)

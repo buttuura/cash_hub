@@ -14,6 +14,8 @@ for _name in dir(_shared):
 
 @api_router.get("/members")
 async def get_members(user: dict = Depends(get_current_user)):
+    if (user.get("membership_type") or "").lower() == "seller" or user.get("role") == "seller":
+        return []
     members = await db.users.find({"role": {"$nin": ["super_admin", "treasurer"]}}, {"password_hash": 0}).to_list(1000)
     result = []
     is_treasurer = user.get("role") in ["super_admin", "treasurer"]
@@ -40,6 +42,11 @@ async def get_members(user: dict = Depends(get_current_user)):
             "name": m.get("patron_name"),
         } if m.get("patron_name") or m.get("patron_id") else None)
         m.pop("patron_member_code", None)
+        if (m.get("membership_type") or "").lower() != "premium":
+            m.pop("petty_cash_balance", None)
+        if (m.get("membership_type") or "").lower() == "seller":
+            m.pop("total_savings", None)
+            m.pop("development_fund", None)
         # Hide admin role from non-super-admins
         if not is_treasurer and m.get("role") == "admin":
             m["role"] = "member"
@@ -51,12 +58,19 @@ async def get_members(user: dict = Depends(get_current_user)):
 
 @api_router.get("/members/{member_id}")
 async def get_member(member_id: str, user: dict = Depends(get_current_user)):
+    if (user.get("membership_type") or "").lower() == "seller" or user.get("role") == "seller":
+        raise HTTPException(status_code=403, detail="Seller accounts cannot view member savings profiles")
     member = await db.users.find_one({"_id": ObjectId(member_id)}, {"password_hash": 0})
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
     member["id"] = str(member["_id"])
     member.pop("_id", None)
     member.pop("patron_member_code", None)
+    if (member.get("membership_type") or "").lower() != "premium":
+        member.pop("petty_cash_balance", None)
+    if (member.get("membership_type") or "").lower() == "seller":
+        member.pop("total_savings", None)
+        member.pop("development_fund", None)
     
     # Hide admin role from non-super-admins
     if user.get("role") not in ["super_admin", "treasurer"] and member.get("role") in ["admin", "super_admin", "treasurer"]:

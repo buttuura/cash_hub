@@ -16,6 +16,9 @@ for _name in dir(_shared):
 async def request_loan(loan: LoanRequest, user: dict = Depends(get_current_user)):
     if user.get("membership_type") != "premium":
         raise HTTPException(status_code=403, detail="Only premium members can request loans")
+    financial_period = await get_member_financial_period_status()
+    if not financial_period["is_open"]:
+        raise HTTPException(status_code=403, detail=financial_period["message"])
     
     if loan.amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
@@ -72,6 +75,8 @@ async def request_loan(loan: LoanRequest, user: dict = Depends(get_current_user)
         "interest_rate": LOAN_INTEREST_NORMAL,
         "initial_interest": interest_amount,
         "initial_total_due": total_due,
+        "interest_balance": interest_amount,
+        "principal_balance": loan.amount,
         "guarantor_id": loan.guarantor_id,
         "guarantor_name": guarantor["name"],
         "reason": loan.reason,
@@ -80,6 +85,8 @@ async def request_loan(loan: LoanRequest, user: dict = Depends(get_current_user)
         "guarantor_approved_at": None,
         "repaid": False,
         "amount_repaid": 0,
+        "principal_repaid": 0,
+        "interest_repaid": 0,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "approved_at": None,
         "last_interest_accrual_at": None,
@@ -182,6 +189,8 @@ async def admin_create_loan(data: AdminLoanCreate, user: dict = Depends(require_
         "interest_rate": LOAN_INTEREST_NORMAL,
         "initial_interest": interest_amount,
         "initial_total_due": total_due,
+        "interest_balance": interest_amount,
+        "principal_balance": data.amount,
         "guarantor_id": data.guarantor_id,
         "guarantor_name": guarantor["name"] if guarantor else None,
         "reason": data.reason,
@@ -190,6 +199,8 @@ async def admin_create_loan(data: AdminLoanCreate, user: dict = Depends(require_
         "guarantor_approved_at": now_iso if guarantor else None,
         "repaid": False,
         "amount_repaid": 0,
+        "principal_repaid": 0,
+        "interest_repaid": 0,
         "created_at": now_iso,
         "approved_at": now_iso,
         "last_interest_accrual_at": now_iso,
@@ -891,6 +902,8 @@ async def approve_loan(approval: TransactionApproval, user: dict = Depends(requi
         update_data["due_date"] = due_date.isoformat()
         update_data["last_interest_accrual_at"] = datetime.now(timezone.utc).isoformat()
         update_data["outstanding_balance"] = loan["amount"] * (1 + LOAN_INTEREST_NORMAL)
+        update_data["interest_balance"] = loan["amount"] * LOAN_INTEREST_NORMAL
+        update_data["principal_balance"] = loan["amount"]
         if loan.get("guarantor_id"):
             await db.users.update_one(
                 {"_id": ObjectId(loan["guarantor_id"])},
@@ -936,20 +949,33 @@ async def repay_loan(loan_id: str, amount: float, user: dict = Depends(require_a
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Payment amount must be positive")
 
-    payment_to_apply = min(amount, outstanding_balance)
+    payment_split = split_loan_payment(loan, amount, outstanding_balance)
+    payment_to_apply = payment_split["applied"]
     new_balance = max(0, outstanding_balance - payment_to_apply)
 
     update_data = {
         "$set": {
             "outstanding_balance": new_balance,
+            "interest_balance": payment_split["interest_balance"],
+            "principal_balance": payment_split["principal_balance"],
             "repaid": new_balance <= 0,
             "repaid_at": datetime.now(timezone.utc).isoformat() if new_balance <= 0 else None,
             "status": "repaid" if new_balance <= 0 else "approved"
         },
-        "$inc": {"amount_repaid": payment_to_apply}
+        "$inc": {
+            "amount_repaid": payment_to_apply,
+            "principal_repaid": payment_split["principal_paid"],
+            "interest_repaid": payment_split["interest_paid"],
+        }
     }
 
     await db.loans.update_one({"_id": ObjectId(loan_id)}, update_data)
+    if not loan.get("auto_created") and payment_split["interest_paid"] > 0:
+        await record_loan_interest_collection(
+            loan["user_id"],
+            payment_split["interest_paid"],
+            f"loan-repayment:{loan_id}:{uuid4().hex}",
+        )
     
     # Decrement guarantor's guarantee count if fully repaid
     if new_balance <= 0:

@@ -171,25 +171,34 @@ async def login(credentials: UserLogin):
     access_token = create_access_token(user_id, user.get("email") or user.get("phone"))
     refresh_token = create_refresh_token(user_id)
     
-    return {
+    response = {
         "id": user_id,
         "email": user.get("email"),
         "phone": user.get("phone"),
         "name": user["name"],
         "role": user["role"],
         "membership_type": user.get("membership_type", "ordinary"),
-        "total_savings": user.get("total_savings", 0),
-        "development_fund": user.get("development_fund", 0),
         "member_code": user.get("member_code"),
         "access_token": access_token,
         "refresh_token": refresh_token
     }
+    if (user.get("membership_type") or "").lower() != "seller":
+        response["total_savings"] = user.get("total_savings", 0)
+        response["development_fund"] = user.get("development_fund", 0)
+    if (user.get("membership_type") or "").lower() == "premium":
+        response["petty_cash_balance"] = user.get("petty_cash_balance", 0)
+    return response
 
 
 @api_router.get("/auth/me")
 async def get_me(user: dict = Depends(get_current_user)):
     code = await get_or_create_user_member_code(user)
     data = dict(user)
+    if (data.get("membership_type") or "").lower() == "seller" or data.get("role") == "seller":
+        for field in ("total_savings", "development_fund", "petty_cash_balance", "total_late_fees"):
+            data.pop(field, None)
+    elif (data.get("membership_type") or "").lower() != "premium":
+        data.pop("petty_cash_balance", None)
     data["member_code"] = code
     data.pop("patron_member_code", None)
     patron_id = data.get("patron_id")

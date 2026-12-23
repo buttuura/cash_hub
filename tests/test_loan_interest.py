@@ -106,12 +106,89 @@ def test_total_interest_counts_only_interest_already_repaid(server_module):
             {"status": "approved", "amount": 100000, "amount_repaid": 105000},
             {"status": "repaid", "amount": 100000, "amount_repaid": 90000},
         ])
+        collections_cursor = MagicMock()
+        collections_cursor.to_list = AsyncMock(return_value=[{"total": 5000}])
         server_module.db = MagicMock()
         server_module.db.loans.find.return_value = loans_cursor
+        server_module.db.loan_interest_collections.aggregate.return_value = collections_cursor
 
         assert await server_module.calculate_total_interest_received() == 5000
 
     asyncio.run(run_test())
+
+
+def test_group_overview_balance_is_savings_and_development_less_petty_cash(server_module, monkeypatch):
+    import asyncio
+
+    stats_module = importlib.import_module("backend.routes.stats")
+    fake_db = MagicMock()
+
+    def cursor(values):
+        result = MagicMock()
+        result.to_list = AsyncMock(return_value=values)
+        return result
+
+    fake_db.users.count_documents = AsyncMock(return_value=0)
+    fake_db.users.find = MagicMock(return_value=cursor([]))
+    fake_db.users.aggregate.side_effect = [
+        cursor([{"total": 60897}]),
+        cursor([{"total": 828000}]),
+    ]
+    fake_db.users.find = MagicMock(return_value=cursor([]))
+    fake_db.loans.aggregate.side_effect = [
+        cursor([{"total": 0, "count": 0}]),
+        cursor([{"total": 0, "count": 0}]),
+    ]
+    fake_db.deposits.count_documents = AsyncMock(return_value=0)
+    fake_db.loans.count_documents = AsyncMock(return_value=0)
+    fake_db.withdrawals.count_documents = AsyncMock(return_value=0)
+    monkeypatch.setattr(stats_module, "db", fake_db)
+    monkeypatch.setattr(stats_module._shared, "db", fake_db)
+    monkeypatch.setattr(stats_module, "calculate_total_interest_received", AsyncMock(return_value=9999))
+    monkeypatch.setattr(stats_module, "calculate_total_late_fees", AsyncMock(return_value=3000))
+    monkeypatch.setattr(stats_module, "get_total_petty_cash_used", AsyncMock(return_value=12500))
+
+    result = asyncio.run(stats_module.get_group_stats(user={}))
+
+    assert result["total_savings"] == 60897
+    assert result["total_development_fund"] == 828000
+    assert result["total_group_balance"] == 876397
+
+
+def test_financial_overview_balance_is_savings_and_development_less_petty_cash(server_module, monkeypatch):
+    import asyncio
+
+    stats_module = importlib.import_module("backend.routes.stats")
+    fake_db = MagicMock()
+
+    def cursor(values):
+        result = MagicMock()
+        result.to_list = AsyncMock(return_value=values)
+        result.sort.return_value = result
+        return result
+
+    fake_db.users.aggregate.side_effect = [
+        cursor([{"total": 60897}]),
+        cursor([{"total": 828000}]),
+    ]
+    fake_db.loans.aggregate.side_effect = [
+        cursor([{"total": 0, "count": 0}]),
+        cursor([{"total": 0, "count": 0}]),
+    ]
+    fake_db.withdrawals.aggregate.return_value = cursor([])
+    fake_db.petty_cash.find.return_value = cursor([])
+    fake_db.users.find = MagicMock(return_value=cursor([]))
+    monkeypatch.setattr(stats_module, "db", fake_db)
+    monkeypatch.setattr(stats_module._shared, "db", fake_db)
+    monkeypatch.setattr(stats_module, "calculate_total_interest_received", AsyncMock(return_value=9999))
+    monkeypatch.setattr(stats_module, "calculate_total_late_fees", AsyncMock(return_value=3000))
+    monkeypatch.setattr(stats_module, "get_total_petty_cash_used", AsyncMock(return_value=12500))
+
+    result = asyncio.run(stats_module.get_financial_stats(user={}))
+
+    assert result["total_savings"] == 60897
+    assert result["total_development_fund"] == 828000
+    assert result["total_group_balance"] == 876397
 
 
 def test_premium_savings_due_matches_on_time_and_late_schedule(server_module):
@@ -138,6 +215,9 @@ def test_auto_loan_converts_unpaid_balance_to_interest_included_due(server_modul
             "membership_type": "premium",
             "max_guarantees": 1,
         })
+        server_module.get_member_financial_period_status = AsyncMock(
+            return_value={"is_open": True, "message": ""}
+        )
         server_module.db.loans.find_one = AsyncMock(return_value=None)
         server_module.db.loans.insert_one = AsyncMock(
             return_value=SimpleNamespace(inserted_id=loan_id)
@@ -154,7 +234,7 @@ def test_auto_loan_converts_unpaid_balance_to_interest_included_due(server_modul
         assert result["amount"] == 58000
         assert loan["status"] == "approved"
         assert loan["outstanding_balance"] == 59740
-        assert loan["savings_amount"] == 52000
+        assert loan["savings_amount"] == 50000
         assert loan["development_fee_amount"] == 3000
         assert loan["late_fee_amount"] == 3000
 
@@ -171,7 +251,10 @@ def test_auto_loan_settlement_credits_savings_and_development_once(server_module
             "auto_created": True,
             "num_slots": 2,
             "savings_amount": 104000,
+            "petty_cash_amount": 4000,
             "development_fee_amount": 6000,
+            "late_fee_amount": 6000,
+            "initial_interest": 3480,
         }
         server_module.db = MagicMock()
         server_module.db.loans.update_one = AsyncMock(side_effect=[
@@ -179,6 +262,7 @@ def test_auto_loan_settlement_credits_savings_and_development_once(server_module
             SimpleNamespace(matched_count=0),
         ])
         server_module.db.users.update_one = AsyncMock()
+        server_module.record_loan_interest_collection = AsyncMock(return_value=True)
 
         first_credit = await server_module.credit_auto_loan_contribution(loan)
         second_credit = await server_module.credit_auto_loan_contribution(loan)
@@ -189,6 +273,7 @@ def test_auto_loan_settlement_credits_savings_and_development_once(server_module
             {"_id": ObjectId(loan["user_id"])},
             {"$inc": {
                 "total_savings": 104000,
+                "petty_cash_balance": 4000,
                 "development_fund": 6000,
                 "total_late_fees": 6000,
             }},
@@ -205,9 +290,14 @@ def test_late_fee_totals_include_settled_auto_loans(server_module):
         deposits_cursor.to_list = AsyncMock(return_value=[{"total": 3000}])
         loans_cursor = MagicMock()
         loans_cursor.to_list = AsyncMock(return_value=[{"late_fee_amount": 6000}])
+        users_cursor = MagicMock()
+        users_cursor.to_list = AsyncMock(return_value=[
+            {"_id": ObjectId(), "total_late_fees": 0}
+        ])
         server_module.db = MagicMock()
         server_module.db.deposits.aggregate.return_value = deposits_cursor
         server_module.db.loans.find.return_value = loans_cursor
+        server_module.db.users.find.return_value = users_cursor
 
         assert await server_module.calculate_total_late_fees() == 9000
 
@@ -229,9 +319,11 @@ def test_approved_auto_loan_repayment_credits_contribution_on_full_clear(server_
             "amount_repaid": 0,
             "auto_created": True,
             "num_slots": 1,
-            "savings_amount": 52000,
+            "savings_amount": 50000,
+            "petty_cash_amount": 2000,
             "development_fee_amount": 3000,
             "late_fee_amount": 3000,
+            "initial_interest": 1740,
         }
         repayment_id = ObjectId()
         repayment = {
@@ -252,6 +344,7 @@ def test_approved_auto_loan_repayment_credits_contribution_on_full_clear(server_
         server_module.db.users.update_one = AsyncMock()
         server_module.accrue_loan_interest_on_db = AsyncMock(return_value=loan)
         server_module.get_loan_outstanding_balance = Mock(return_value=59740)
+        server_module.record_loan_interest_collection = AsyncMock(return_value=True)
         server_module.stop_deposit_notification_repeats = AsyncMock()
         server_module.send_push_to_users = AsyncMock()
 
@@ -263,7 +356,8 @@ def test_approved_auto_loan_repayment_credits_contribution_on_full_clear(server_
         server_module.db.users.update_one.assert_awaited_once_with(
             {"_id": ObjectId(member_id)},
             {"$inc": {
-                "total_savings": 52000,
+                "total_savings": 50000,
+                "petty_cash_balance": 2000,
                 "development_fund": 3000,
                 "total_late_fees": 3000,
             }},

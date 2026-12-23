@@ -14,12 +14,21 @@ for _name in dir(_shared):
 
 @api_router.get("/stats/group")
 async def get_group_stats(user: dict = Depends(get_current_user)):
-    total_members = await db.users.count_documents({"role": {"$nin": ["super_admin", "treasurer"]}})
-    premium_members = await db.users.count_documents({"membership_type": "premium", "role": {"$nin": ["super_admin", "treasurer"]}})
+    if (user.get("membership_type") or "").lower() == "seller" or user.get("role") == "seller":
+        return {}
+    eligible_filter = {
+        "membership_type": {"$in": ["premium", "ordinary"]},
+        "role": {"$nin": ["seller", "super_admin", "treasurer"]},
+    }
+    total_members = await db.users.count_documents(eligible_filter)
+    premium_members = await db.users.count_documents({
+        **eligible_filter,
+        "membership_type": "premium",
+    })
     
     # Total savings from all members
     pipeline = [
-        {"$match": {"role": {"$nin": ["super_admin", "treasurer"]}}},
+        {"$match": eligible_filter},
         {"$group": {"_id": None, "total": {"$sum": "$total_savings"}}}
     ]
     result = await db.users.aggregate(pipeline).to_list(1)
@@ -27,7 +36,7 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
     
     # Total development fund from all members
     pipeline = [
-        {"$match": {"role": {"$nin": ["super_admin", "treasurer"]}}},
+        {"$match": eligible_filter},
         {"$group": {"_id": None, "total": {"$sum": "$development_fund"}}}
     ]
     result = await db.users.aggregate(pipeline).to_list(1)
@@ -41,10 +50,13 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
     
     # Total petty cash used
     total_petty_cash = await get_total_petty_cash_used()
+    total_petty_cash_balance = await get_total_premium_petty_cash_balance()
+    eligible_members = await db.users.find(eligible_filter, {"_id": 1}).to_list(10000)
+    eligible_ids = [str(member["_id"]) for member in eligible_members]
 
     # Active loans
     pipeline = [
-        {"$match": {"status": "approved", "repaid": False}},
+        {"$match": {"status": "approved", "repaid": False, "user_id": {"$in": eligible_ids}}},
         {"$group": {"_id": None, "total": {"$sum": "$amount"}, "count": {"$sum": 1}}}
     ]
     result = await db.loans.aggregate(pipeline).to_list(1)
@@ -53,21 +65,20 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
     
     # Total loans ever given
     pipeline = [
-        {"$match": {"status": {"$in": ["approved", "repaid"]}}},
+        {"$match": {"status": {"$in": ["approved", "repaid"]}, "user_id": {"$in": eligible_ids}}},
         {"$group": {"_id": None, "total": {"$sum": "$amount"}, "count": {"$sum": 1}}}
     ]
     result = await db.loans.aggregate(pipeline).to_list(1)
     total_loans_given = result[0]["total"] if result else 0
     total_loans_count = result[0]["count"] if result else 0
     
-    # AUTO-CALCULATE Total Group Balance
-    # = Total Savings + Development Fund + Interest Received + Late Fees - Petty Cash
-    total_group_balance = total_savings + total_development + total_interest + total_late_fees - total_petty_cash
+    # Show deposited member and development balances, less petty-cash spending.
+    total_group_balance = total_savings + total_development + total_petty_cash_balance - total_petty_cash
     
     # Pending counts
-    pending_deposits = await db.deposits.count_documents({"status": "pending"})
-    pending_loans = await db.loans.count_documents({"status": {"$in": ["pending_guarantor", "pending_admin"]}})
-    pending_withdrawals = await db.withdrawals.count_documents({"status": "pending"})
+    pending_deposits = await db.deposits.count_documents({"status": "pending", "user_id": {"$in": eligible_ids}})
+    pending_loans = await db.loans.count_documents({"status": {"$in": ["pending_guarantor", "pending_admin"]}, "user_id": {"$in": eligible_ids}})
+    pending_withdrawals = await db.withdrawals.count_documents({"status": "pending", "user_id": {"$in": eligible_ids}})
     
     return {
         "total_members": total_members,
@@ -78,6 +89,7 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
         "total_interest_earned": total_interest,
         "total_late_fees": total_late_fees,
         "total_petty_cash_used": total_petty_cash,
+        "total_petty_cash_balance": total_petty_cash_balance,
         "total_group_balance": total_group_balance,
         "active_loans_amount": active_loans_amount,
         "active_loans_count": active_loans_count,
@@ -86,7 +98,7 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
         "pending_deposits": pending_deposits,
         "pending_loans": pending_loans,
         "pending_withdrawals": pending_withdrawals,
-        "monthly_savings_required": MONTHLY_SAVINGS + DEVELOPMENT_FEE,
+        "monthly_savings_required": MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE,
         "development_fee": DEVELOPMENT_FEE,
         "max_loan_amount": MAX_LOAN_AMOUNT,
         "year_end_date": YEAR_END_DATE
@@ -96,10 +108,18 @@ async def get_group_stats(user: dict = Depends(get_current_user)):
 @api_router.get("/stats/financial")
 async def get_financial_stats(user: dict = Depends(get_current_user)):
     """Get detailed financial breakdown"""
+    if (user.get("membership_type") or "").lower() == "seller" or user.get("role") == "seller":
+        return {}
+    eligible_filter = {
+        "membership_type": {"$in": ["premium", "ordinary"]},
+        "role": {"$nin": ["seller", "super_admin", "treasurer"]},
+    }
+    eligible_members = await db.users.find(eligible_filter, {"_id": 1}).to_list(10000)
+    eligible_ids = [str(member["_id"]) for member in eligible_members]
     
     # Total savings
     pipeline = [
-        {"$match": {"role": {"$nin": ["super_admin", "treasurer"]}}},
+        {"$match": eligible_filter},
         {"$group": {"_id": None, "total": {"$sum": "$total_savings"}}}
     ]
     result = await db.users.aggregate(pipeline).to_list(1)
@@ -107,7 +127,7 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
     
     # Total development fund
     pipeline = [
-        {"$match": {"role": {"$nin": ["super_admin", "treasurer"]}}},
+        {"$match": eligible_filter},
         {"$group": {"_id": None, "total": {"$sum": "$development_fund"}}}
     ]
     result = await db.users.aggregate(pipeline).to_list(1)
@@ -121,6 +141,7 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
     
     # Total petty cash
     total_petty_cash = await get_total_petty_cash_used()
+    total_petty_cash_balance = await get_total_premium_petty_cash_balance()
     
     # Get petty cash breakdown
     petty_cash_items = await db.petty_cash.find({}).sort("created_at", -1).to_list(100)
@@ -130,7 +151,7 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
     
     # Active loans details
     pipeline = [
-        {"$match": {"status": "approved", "repaid": False}},
+        {"$match": {"status": "approved", "repaid": False, "user_id": {"$in": eligible_ids}}},
         {"$group": {"_id": None, "total": {"$sum": "$amount"}, "count": {"$sum": 1}}}
     ]
     result = await db.loans.aggregate(pipeline).to_list(1)
@@ -139,7 +160,7 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
     
     # Repaid loans
     pipeline = [
-        {"$match": {"status": "repaid"}},
+        {"$match": {"status": "repaid", "user_id": {"$in": eligible_ids}}},
         {"$group": {"_id": None, "total": {"$sum": "$amount"}, "count": {"$sum": 1}}}
     ]
     result = await db.loans.aggregate(pipeline).to_list(1)
@@ -148,14 +169,14 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
     
     # Total approved withdrawals
     pipeline = [
-        {"$match": {"status": "approved"}},
+        {"$match": {"status": "approved", "user_id": {"$in": eligible_ids}}},
         {"$group": {"_id": None, "total": {"$sum": "$amount"}}}
     ]
     result = await db.withdrawals.aggregate(pipeline).to_list(1)
     total_withdrawals = result[0]["total"] if result else 0
     
-    # Total group balance
-    total_group_balance = total_savings + total_development + total_interest + total_late_fees - total_petty_cash
+    # Show deposited member and development balances, less petty-cash spending.
+    total_group_balance = total_savings + total_development + total_petty_cash_balance - total_petty_cash
     
     return {
         "total_savings": total_savings,
@@ -163,6 +184,7 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
         "total_interest_earned": total_interest,
         "total_late_fees": total_late_fees,
         "total_petty_cash_used": total_petty_cash,
+        "total_petty_cash_balance": total_petty_cash_balance,
         "total_group_balance": total_group_balance,
         "active_loans_amount": active_loans_amount,
         "active_loans_count": active_loans_count,
@@ -181,15 +203,23 @@ async def get_financial_stats(user: dict = Depends(get_current_user)):
 
 
 @api_router.get("/stats/rules")
-async def get_group_rules():
+async def get_group_rules(user: dict = Depends(get_current_user)):
     """Return group rules for display"""
+    if (user.get("membership_type") or "").lower() == "seller" or user.get("role") == "seller":
+        return {}
+    financial_period = await get_member_financial_period_status()
     return {
-        "monthly_savings": MONTHLY_SAVINGS + DEVELOPMENT_FEE,
+        "member_financial_period_start": financial_period["start_date"],
+        "member_financial_period_end": financial_period["end_date"],
+        "member_financial_period_open": financial_period["is_open"],
+        "member_financial_period_message": financial_period["message"],
+        "monthly_savings": MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE,
         "savings_contribution": MONTHLY_SAVINGS,
+        "petty_cash_contribution": PREMIUM_PETTY_CASH_PER_SLOT,
         "development_fee": DEVELOPMENT_FEE,
         "late_fee_per_position": LATE_FEE_PER_POSITION,
-        "late_monthly_due": MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION,
-        "automatic_loan_initial_due": (MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION) * (1 + LOAN_INTEREST_NORMAL),
+        "late_monthly_due": MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION,
+        "automatic_loan_initial_due": (MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION) + 1740,
         "max_loan_amount": MAX_LOAN_AMOUNT,
         "loan_interest_normal": f"{LOAN_INTEREST_NORMAL * 100}%",
         "loan_interest_extended": f"{LOAN_INTEREST_EXTENDED * 100}%",
@@ -198,9 +228,10 @@ async def get_group_rules():
         "committee_appreciation": COMMITTEE_APPRECIATION,
         "year_end_date": YEAR_END_DATE,
         "rules": [
-            f"Monthly deposit: UGX {MONTHLY_SAVINGS + DEVELOPMENT_FEE:,} per slot (UGX {MONTHLY_SAVINGS:,} savings + UGX {DEVELOPMENT_FEE:,} development fee), due 1st-10th",
-            f"Late deposit: UGX {MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION:,} per slot, due 11th-20th (includes UGX {LATE_FEE_PER_POSITION:,} late fee)",
-            f"After the 20th, an unpaid premium deposit becomes an automatic loan; initial amount due is UGX {(MONTHLY_SAVINGS + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION) * (1 + LOAN_INTEREST_NORMAL):,.0f} per slot including 3% interest",
+            f"Premium monthly deposit: UGX {MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE:,} per slot (UGX {MONTHLY_SAVINGS:,} savings + UGX {PREMIUM_PETTY_CASH_PER_SLOT:,} petty cash + UGX {DEVELOPMENT_FEE:,} development fee), due 1st-10th",
+            f"Premium late deposit: UGX {MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION:,} per slot, due 11th-20th (includes UGX {LATE_FEE_PER_POSITION:,} late fee)",
+            f"After the 20th, an unpaid premium deposit becomes an automatic loan; initial amount due is UGX {MONTHLY_SAVINGS + PREMIUM_PETTY_CASH_PER_SLOT + DEVELOPMENT_FEE + LATE_FEE_PER_POSITION + 1740:,} per slot including UGX 1,740 interest",
+            "Monthly interest is shared on the 3rd among Premium members by slots and Ordinary members by actual savings; Sellers are excluded",
             f"Development fee: UGX {DEVELOPMENT_FEE:,} per slot per month (non-withdrawable)",
             f"Max loan: UGX {MAX_LOAN_AMOUNT:,} per slot (up to {MAX_GUARANTEES_PER_MEMBER} slots = UGX {MAX_LOAN_AMOUNT * MAX_GUARANTEES_PER_MEMBER:,})",
             "Loan interest: 3% per month (within 4 months), 5% beyond",
@@ -209,4 +240,24 @@ async def get_group_rules():
             f"Year-end sharing: {YEAR_END_DATE}"
         ]
     }
+
+
+@api_router.get("/stats/interest-distributions")
+async def get_interest_distributions(
+    month: Optional[str] = Query(None),
+    user: dict = Depends(get_current_user),
+):
+    if (user.get("membership_type") or "").lower() == "seller" or user.get("role") == "seller":
+        raise HTTPException(status_code=403, detail="Seller accounts are excluded from interest distributions")
+    if month and not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise HTTPException(status_code=400, detail="Month must use YYYY-MM format")
+    query = {"member_type": {"$in": ["premium", "ordinary"]}}
+    if month:
+        query["month"] = month
+    if user.get("role") not in ["admin", "super_admin", "treasurer"]:
+        query["member_id"] = user["id"]
+    records = await db.interest_distributions.find(query).sort("month", -1).to_list(1000)
+    for record in records:
+        record["id"] = str(record.pop("_id"))
+    return records
 

@@ -171,6 +171,7 @@ const Dashboard = () => {
   const [stats, setStats] = useState(null);
   const [rules, setRules] = useState(null);
   const [financials, setFinancials] = useState(null);
+  const [interestDistributions, setInterestDistributions] = useState([]);
   const [deposits, setDeposits] = useState([]);
   const [depositMonthFilter, setDepositMonthFilter] = useState('all');
   const [selectedFinancialDeposits, setSelectedFinancialDeposits] = useState(new Set());
@@ -216,10 +217,11 @@ const Dashboard = () => {
   const [adminLoanAmount, setAdminLoanAmount] = useState('');
   const [adminLoanGuarantor, setAdminLoanGuarantor] = useState('no_guarantor');
   const [adminLoanReason, setAdminLoanReason] = useState('');
+  const [memberPeriodStartDate, setMemberPeriodStartDate] = useState('');
+  const [memberPeriodEndDate, setMemberPeriodEndDate] = useState('');
+  const [memberFinancialPeriodSaving, setMemberFinancialPeriodSaving] = useState(false);
   const [repayLoanId, setRepayLoanId] = useState('');
   const [loanRepaymentAmount, setLoanRepaymentAmount] = useState('');
-  const [newGroupBalance, setNewGroupBalance] = useState('');
-  const [balanceReason, setBalanceReason] = useState('');
   const [pettyCashAmount, setPettyCashAmount] = useState('');
   const [pettyCashDescription, setPettyCashDescription] = useState('');
   const [pettyCashCategory, setPettyCashCategory] = useState('general');
@@ -239,7 +241,6 @@ const Dashboard = () => {
   const [loanDialogOpen, setLoanDialogOpen] = useState(false);
   const [adminLoanDialogOpen, setAdminLoanDialogOpen] = useState(false);
   const [withdrawalDialogOpen, setWithdrawalDialogOpen] = useState(false);
-  const [balanceDialogOpen, setBalanceDialogOpen] = useState(false);
   const [pettyCashDialogOpen, setPettyCashDialogOpen] = useState(false);
   const [notifyGuarantorDialog, setNotifyGuarantorDialog] = useState(null);
   const [announcementText, setAnnouncementText] = useState('');
@@ -337,7 +338,8 @@ const Dashboard = () => {
     try {
       const headers = getAuthHeaders();
       fetchData._cache = null;
-      const [statsRes, rulesRes, financialsRes, depositsRes, loansRes, withdrawalsRes, membersRes, ordersRes] = await Promise.all([
+      const sellerAccount = user?.role === 'seller' || String(user?.membership_type || '').toLowerCase() === 'seller';
+      const [statsRes, rulesRes, financialsRes, depositsRes, loansRes, withdrawalsRes, membersRes, ordersRes, interestDistributionsRes] = await Promise.all([
         axios.get(`${API_URL}/api/stats/group`, { headers }),
         axios.get(`${API_URL}/api/stats/rules`, { headers }),
         axios.get(`${API_URL}/api/stats/financial`, { headers }),
@@ -346,6 +348,9 @@ const Dashboard = () => {
         axios.get(`${API_URL}/api/withdrawals`, { headers }),
         axios.get(`${API_URL}/api/members`, { headers }),
         axios.get(`${API_URL}/api/orders`, { headers }),
+        sellerAccount
+          ? Promise.resolve({ data: [] })
+          : axios.get(`${API_URL}/api/stats/interest-distributions`, { headers }),
       ]);
       setStats(statsRes.data);
       setRules(rulesRes.data);
@@ -355,6 +360,7 @@ const Dashboard = () => {
       setWithdrawals(withdrawalsRes.data);
       setMembers(membersRes.data);
       setOrders(ordersRes.data);
+      setInterestDistributions(Array.isArray(interestDistributionsRes.data) ? interestDistributionsRes.data : []);
 
       let cachedQuickLoans = [];
       let cachedUserQuickLoans = [];
@@ -389,6 +395,7 @@ const Dashboard = () => {
             withdrawals: withdrawalsRes.data,
             members: membersRes.data,
             orders: ordersRes.data,
+            interestDistributions: interestDistributionsRes.data,
             quickLoans: cachedQuickLoans,
             userQuickLoans: cachedUserQuickLoans,
           }));
@@ -446,6 +453,7 @@ const Dashboard = () => {
       if (Array.isArray(cached.loans)) setLoans(cached.loans);
       if (Array.isArray(cached.withdrawals)) setWithdrawals(cached.withdrawals);
       if (Array.isArray(cached.members)) setMembers(cached.members);
+      if (Array.isArray(cached.interestDistributions)) setInterestDistributions(cached.interestDistributions);
       if (Array.isArray(cached.orders)) {
         setOrders(cached.orders.filter((order) => (
           String(order.buyerId || order.buyer_id || order.created_by || '') === String(user.id)
@@ -733,6 +741,15 @@ useEffect(() => {
   }, [activeTab, fetchProjects]);
 
   useEffect(() => {
+    if (rules?.member_financial_period_start) {
+      setMemberPeriodStartDate(rules.member_financial_period_start);
+    }
+    if (rules?.member_financial_period_end) {
+      setMemberPeriodEndDate(rules.member_financial_period_end);
+    }
+  }, [rules?.member_financial_period_start, rules?.member_financial_period_end]);
+
+  useEffect(() => {
     sellerInitialTabSet.current = false;
   }, [user?.name]);
 
@@ -922,6 +939,15 @@ useEffect(() => {
       return total + Math.max(0, getLoanDisplayBalance(loan));
     }, 0);
 
+  const missedAutoLoans = loans
+    .filter((loan) =>
+      loan.user_id === user?.id
+      && loan.auto_created
+      && loan.status === 'approved'
+      && !loan.repaid
+    )
+    .sort((a, b) => String(a.month || a.created_at || '').localeCompare(String(b.month || b.created_at || '')));
+
   const userActiveLoanPrincipal = loans
     .filter(loan =>
       loan.user_id === user?.id &&
@@ -1009,6 +1035,25 @@ useEffect(() => {
       await fetchData();
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to save announcement');
+    }
+  };
+
+  const handleSaveMemberFinancialPeriod = async (event) => {
+    event.preventDefault();
+    setMemberFinancialPeriodSaving(true);
+    try {
+      const response = await axios.put(
+        `${API_URL}/api/admin/member-financial-period`,
+        { start_date: memberPeriodStartDate, end_date: memberPeriodEndDate },
+        { headers: getAuthHeaders() }
+      );
+      fetchData._cache = null;
+      await fetchData();
+      toast.success(response.data?.message || 'Savings and loan dates saved');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to save savings and loan dates');
+    } finally {
+      setMemberFinancialPeriodSaving(false);
     }
   };
 
@@ -1289,24 +1334,6 @@ useEffect(() => {
     return daysRemaining > 0
       ? `Admin approval in ${daysRemaining} day${daysRemaining === 1 ? '' : 's'} (${dueDate.toLocaleDateString()})`
       : 'Notice complete; awaiting admin approval queue';
-  };
-
-  const handleUpdateGroupBalance = async (e) => {
-    e.preventDefault();
-    try {
-      await axios.post(
-        `${API_URL}/api/admin/update-group-balance`,
-        { new_balance: parseFloat(newGroupBalance), reason: balanceReason },
-        { headers: getAuthHeaders() }
-      );
-      toast.success('Group balance updated');
-      setBalanceDialogOpen(false);
-      setNewGroupBalance('');
-      setBalanceReason('');
-      fetchData();
-    } catch (err) {
-      toast.error(err.response?.data?.detail || 'Failed to update balance');
-    }
   };
 
   const handleAddPettyCash = async (e) => {
@@ -2255,6 +2282,14 @@ return (
          {/* Overview Tab */}
          {activeTab === 'overview' && (
            <div className="space-y-6 animate-fade-in">
+             {!isSellerMember && rules?.member_financial_period_open === false && (
+               <Card className="border border-[#D48C70]/40 bg-[#FFF7F2]" data-testid="member-financial-period-closed">
+                 <CardContent className="flex items-start gap-3 p-4">
+                   <Calendar className="mt-0.5 h-5 w-5 shrink-0 text-[#A34E36]" />
+                   <p className="text-sm font-medium text-[#7B3828]">{rules.member_financial_period_message}</p>
+                 </CardContent>
+               </Card>
+             )}
              {activeWithdrawalNotice && (
                <Card className="overflow-hidden border border-[#D48C70]/35 bg-[#FFF7F2] shadow-sm dark:border-[#80513F]/60 dark:bg-[#302521]">
                  <CardContent className="space-y-4 p-5 sm:p-6">
@@ -2400,7 +2435,7 @@ return (
                <>
              {/* Stats Cards */}
              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
-               {/* Total Group Balance - Only Treasurer can edit */}
+               {/* Group balance includes savings and development funds, less petty cash. */}
                <Card className="md:col-span-2 lg:col-span-2 bg-[#2C5530] border-none shadow-lg" data-testid="total-balance-card">
                  <CardContent className="p-6">
                    <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -2428,51 +2463,6 @@ return (
                        <div className="hidden h-16 w-16 items-center justify-center rounded-full bg-white/20 sm:flex">
                          <Wallet className="w-8 h-8 text-white" />
                        </div>
-                       {isAdmin && (
-                         <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
-                           {isTreasurer && (
-                             <Dialog open={balanceDialogOpen} onOpenChange={setBalanceDialogOpen}>
-                               <DialogTrigger asChild>
-                                 <Button size="sm" variant="secondary" className="text-xs">
-                                   Edit Balance
-                                 </Button>
-                               </DialogTrigger>
-                               <DialogContent>
-                                 <DialogHeader>
-                                   <DialogTitle>Update Group Balance</DialogTitle>
-                                   <DialogDescription>
-                                     Reset balance for new year or make corrections
-                                   </DialogDescription>
-                                 </DialogHeader>
-                                 <form onSubmit={handleUpdateGroupBalance} className="space-y-4 mt-4">
-                                   <div className="space-y-2">
-                                     <Label>New Balance (UGX)</Label>
-                                     <Input
-                                       type="number"
-                                       value={newGroupBalance}
-                                       onChange={(e) => setNewGroupBalance(e.target.value)}
-                                       placeholder="0"
-                                       required
-                                     />
-                                   </div>
-                                   <div className="space-y-2">
-                                     <Label>Reason</Label>
-                                     <Input
-                                       value={balanceReason}
-                                       onChange={(e) => setBalanceReason(e.target.value)}
-                                       placeholder="Year end reset / Correction"
-                                       required
-                                     />
-                                   </div>
-                                   <Button type="submit" className="w-full bg-[#2C5530]">
-                                     Update Balance
-                                   </Button>
-                                 </form>
-                               </DialogContent>
-                             </Dialog>
-                           )}
-                         </div>
-                       )}
                      </div>
                   </div>
                 </CardContent>
@@ -2496,6 +2486,26 @@ return (
                   </div>
                 </CardContent>
               </Card>
+
+              {isPremium && (
+                <Card className="bg-white border border-[#E8EBE8] shadow-sm" data-testid="my-petty-cash-card">
+                  <CardContent className="p-6">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-[#5C665D] text-sm font-medium uppercase tracking-wide">My Petty Cash</p>
+                        <div className="mt-2">
+                          <p className="text-2xl font-bold text-[#1E231F] font-numbers">
+                            {accountBalanceVisible ? formatCurrency(user?.petty_cash_balance) : '*****'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="w-12 h-12 bg-[#E8B25C]/10 rounded-full flex items-center justify-center">
+                        <Wallet className="w-6 h-6 text-[#A36D1D]" />
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
 
               {/* Development Fund */}
               <Card className="bg-white border border-[#E8EBE8] shadow-sm">
@@ -2531,6 +2541,16 @@ return (
                       <p className="text-xs text-[#5C665D] mt-1">
                         {userLoanBalance > 0 ? 'Due for repayment' : 'No active loans'}
                       </p>
+                      {missedAutoLoans.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('loans')}
+                          className="mt-2 text-xs font-semibold text-[#A34E36] hover:underline"
+                          data-testid="missed-auto-loans-link"
+                        >
+                          You missed {new Date(`${missedAutoLoans[0].month}-01T00:00:00`).toLocaleString('en-US', { month: 'long' })} - View
+                        </button>
+                      )}
                     </div>
                     <div className={`w-12 h-12 rounded-full flex items-center justify-center ${userLoanBalance > 0 ? 'bg-[#D05A49]/10' : 'bg-[#347242]/10'}`}>
                       <CreditCard className={`w-6 h-6 ${userLoanBalance > 0 ? 'text-[#D05A49]' : 'text-[#347242]'}`} />
@@ -3639,7 +3659,7 @@ return (
                               {new Date(l.created_at).toLocaleDateString()}
                             </td>
                             <td className="py-4 px-6 text-[#1E231F]">
-                              {l.user_name || '-'}
+                              {l.auto_created ? (l.loan_name || `Auto-Loan ${l.month || ''}`) : (l.user_name || '-')}
                             </td>
                             <td className="py-4 px-6 font-semibold text-[#D48C70] font-numbers">
                               {formatCurrency(l.amount)}
@@ -4960,7 +4980,7 @@ return (
                     </button>
                   </div>
                   <p className="text-white/70 text-sm mt-2">
-                    Auto-calculated from all sources
+                    Member savings and development funds, less petty cash
                   </p>
                 </div>
               </CardContent>
@@ -5814,6 +5834,16 @@ return (
               >
                 Member Management (Treasurer)
               </button>
+              {isTreasurer && (
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminPage('member-financial-period')}
+                  className={`rounded-full px-4 py-2 text-sm font-medium transition-all ${activeAdminPage === 'member-financial-period' ? 'bg-[#2C5530] text-white' : 'text-[#5C665D] hover:bg-[#ECF8E9] hover:text-[#2C5530]'}`}
+                  data-testid="member-financial-period-settings-tab"
+                >
+                  Savings & Loan Dates
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveAdminPage('broadcast')}
@@ -5824,6 +5854,50 @@ return (
             </div>
 
             <h2 className="text-2xl font-bold font-['Manrope'] text-[#1E231F]">Admin Panel</h2>
+
+            {isTreasurer && activeAdminPage === 'member-financial-period' && (
+              <Card className="max-w-2xl border border-[#E8EBE8] bg-white shadow-sm" data-testid="member-financial-period-settings">
+                <CardHeader>
+                  <CardTitle className="text-[#1E231F]">Savings and loan request period</CardTitle>
+                  <CardDescription className="text-[#5C665D]">
+                    Member savings deposits and loan requests are accepted only from the start date through the end date, inclusive. Missed-payment auto-loans are also paused outside this period.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {rules?.member_financial_period_message && (
+                    <p className={`mb-4 text-sm font-medium ${rules.member_financial_period_open ? 'text-[#2C5530]' : 'text-[#A34E36]'}`}>
+                      {rules.member_financial_period_message}
+                    </p>
+                  )}
+                  <form onSubmit={handleSaveMemberFinancialPeriod} className="space-y-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="member-period-start">Start date</Label>
+                      <Input
+                        id="member-period-start"
+                        type="date"
+                        value={memberPeriodStartDate}
+                        onChange={(event) => setMemberPeriodStartDate(event.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="member-period-end">End date</Label>
+                      <Input
+                        id="member-period-end"
+                        type="date"
+                        value={memberPeriodEndDate}
+                        onChange={(event) => setMemberPeriodEndDate(event.target.value)}
+                        min={memberPeriodStartDate || undefined}
+                        required
+                      />
+                    </div>
+                    <Button type="submit" className="bg-[#2C5530] hover:bg-[#214024]" disabled={memberFinancialPeriodSaving}>
+                      {memberFinancialPeriodSaving ? 'Saving dates...' : 'Save dates'}
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+            )}
 
             {isAdmin && activeAdminPage === 'member-verification' && (
               <div>
