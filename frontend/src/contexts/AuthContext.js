@@ -6,6 +6,22 @@ import { API_URL } from '../lib/api';
 const BIOMETRIC_SERVER = 'cash-hub-auth';
 
 const AuthContext = createContext(null);
+const SESSION_DURATION_MS = 24 * 60 * 60 * 1000;
+const SESSION_EXPIRES_AT_KEY = 'session_expires_at';
+
+const storeSession = (accessToken, refreshToken, userData) => {
+  localStorage.setItem('access_token', accessToken);
+  localStorage.setItem('refresh_token', refreshToken);
+  localStorage.setItem('user', JSON.stringify(userData));
+  localStorage.setItem(SESSION_EXPIRES_AT_KEY, String(Date.now() + SESSION_DURATION_MS));
+};
+
+const clearStoredSession = () => {
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
+  localStorage.removeItem('user');
+  localStorage.removeItem(SESSION_EXPIRES_AT_KEY);
+};
 
 const getBackendErrorMessage = (error, defaultMsg) => {
   const isNetworkError = error?.code === 'ERR_NETWORK' ||
@@ -63,6 +79,14 @@ export const AuthProvider = ({ children }) => {
       return;
     }
 
+    const sessionExpiresAt = Number(localStorage.getItem(SESSION_EXPIRES_AT_KEY) || 0);
+    if (sessionExpiresAt && Date.now() >= sessionExpiresAt) {
+      clearStoredSession();
+      setUser(null);
+      setInitializing(false);
+      return;
+    }
+
     try {
       const response = await axios.get(`${API_URL}/api/auth/me`, {
         headers: getAuthHeaders(),
@@ -70,10 +94,11 @@ export const AuthProvider = ({ children }) => {
       setUser(response.data);
       localStorage.setItem('user', JSON.stringify(response.data));
     } catch (err) {
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
-      localStorage.removeItem('user');
-      setUser(null);
+      const status = err?.response?.status;
+      if (status === 401) {
+        clearStoredSession();
+        setUser(null);
+      }
       setError(getBackendErrorMessage(err, 'Session validation failed'));
     } finally {
       setInitializing(false);
@@ -98,9 +123,7 @@ export const AuthProvider = ({ children }) => {
         password,
       });
       const { access_token, refresh_token, ...userData } = response.data;
-      localStorage.setItem('access_token', access_token);
-      localStorage.setItem('refresh_token', refresh_token);
-      localStorage.setItem('user', JSON.stringify(userData));
+      storeSession(access_token, refresh_token, userData);
       setUser(userData);
       return userData;
     } catch (err) {
@@ -192,9 +215,7 @@ export const AuthProvider = ({ children }) => {
       if (patronCode.trim()) payload.patron_code = patronCode.trim();
       const response = await axios.post(`${API_URL}/api/auth/register`, payload);
       const { access_token, refresh_token, ...userData } = response.data;
-      localStorage.setItem('access_token', access_token);
-      localStorage.setItem('refresh_token', refresh_token);
-      localStorage.setItem('user', JSON.stringify(userData));
+      storeSession(access_token, refresh_token, userData);
       setUser(userData);
       return userData;
     } catch (err) {
@@ -218,9 +239,7 @@ export const AuthProvider = ({ children }) => {
       }
     }
     localStorage.removeItem('cashhub_fcm_token');
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user');
+    clearStoredSession();
     setUser(null);
   };
 
