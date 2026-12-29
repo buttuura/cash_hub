@@ -184,6 +184,7 @@ class DepositRequest(BaseModel):
     description: Optional[str] = None
     target_user_id: Optional[str] = None
     deduct_late_fee: bool = False
+    savings_months: int = 1
 
 class LoanRequest(BaseModel):
     amount: float

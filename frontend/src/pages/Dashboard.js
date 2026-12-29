@@ -210,6 +210,7 @@ const Dashboard = () => {
   const [depositTargetUserId, setDepositTargetUserId] = useState(null);
   const [depositDescription, setDepositDescription] = useState('');
   const [depositDeductLateFee, setDepositDeductLateFee] = useState(false);
+  const [depositSavingsMonths, setDepositSavingsMonths] = useState(1);
   const [loanAmount, setLoanAmount] = useState('');
   const [loanGuarantor, setLoanGuarantor] = useState('');
   const [loanReason, setLoanReason] = useState('');
@@ -963,7 +964,13 @@ useEffect(() => {
   const isDirectMemberDeposit = isTreasurer && activeTab === 'members' && Boolean(targetDepositMember);
   const targetMembershipType = targetDepositMember?.membership_type || user?.membership_type || 'ordinary';
   const targetDepositSlots = targetDepositMember?.max_guarantees ?? user?.max_guarantees ?? 1;
-  const savingsMinAmount = targetMembershipType === 'premium' ? 52000 * targetDepositSlots : 500;
+  const todayDayOfMonth = new Date().getDate();
+  const premiumDailySavingsMin = todayDayOfMonth <= 10
+    ? 55000
+    : todayDayOfMonth <= 20
+      ? 58000
+      : 58000 * 1.03;
+  const savingsMinAmount = targetMembershipType === 'premium' ? premiumDailySavingsMin * targetDepositSlots : 500;
   const savingsPlaceholder = targetMembershipType === 'premium' ? String(savingsMinAmount) : '500';
 
    const handleDeposit = async (e, { openPhoneAfterSubmit = false } = {}) => {
@@ -976,6 +983,7 @@ useEffect(() => {
         deposit_type: depositType,
         description: depositDescription,
         deduct_late_fee: depositDeductLateFee,
+        savings_months: targetMembershipType === 'premium' ? depositSavingsMonths : 1,
       };
       if (depositTargetUserId) {
         payload.target_user_id = depositTargetUserId;
@@ -991,6 +999,7 @@ useEffect(() => {
       setDepositPaymentChoiceOpen(false);
       setDepositTargetUserId(null);
       setDepositDeductLateFee(false);
+      setDepositSavingsMonths(1);
       setDepositAmount(depositType === 'savings' ? String(savingsMinAmount) : '0');
       setDepositDescription('');
       setRepayLoanId('');
@@ -1165,7 +1174,9 @@ useEffect(() => {
   const handleOpenDepositForMember = (memberId) => {
     setActiveTab('members');
     const member = members.find((m) => m.id === memberId);
-    const minAmount = member?.membership_type === 'premium' ? 52000 * (member?.max_guarantees ?? 1) : 500;
+    const dayOfMonth = new Date().getDate();
+    const premiumAmountPerSlot = dayOfMonth <= 10 ? 55000 : dayOfMonth <= 20 ? 58000 : 58000 * 1.03;
+    const minAmount = member?.membership_type === 'premium' ? premiumAmountPerSlot * (member?.max_guarantees ?? 1) : 500;
     setDepositTargetUserId(memberId);
     setDepositType('savings');
     setDepositAmount(String(minAmount));
@@ -1386,6 +1397,7 @@ useEffect(() => {
         payload,
         { headers: getAuthHeaders() }
       );
+      stopOrderNotificationSound();
       toast.success(`${approved ? 'Approved' : 'Rejected'} successfully`);
       fetchData();
       refreshUser();
@@ -1401,6 +1413,7 @@ useEffect(() => {
         { transaction_id: id, approved },
         { headers: getAuthHeaders() }
       );
+      stopOrderNotificationSound();
       toast.success(`${approved ? 'Approved' : 'Rejected'} successfully`);
       fetchData();
       refreshUser();
@@ -1557,6 +1570,7 @@ useEffect(() => {
         { loan_id: loanId, approved },
         { headers: getAuthHeaders() }
       );
+      stopOrderNotificationSound();
       toast.success(approved ? 'Loan approved — sent to admin for final approval' : 'Loan rejected');
       fetchData();
     } catch (err) {
@@ -1583,7 +1597,7 @@ useEffect(() => {
 
   const handleToggleFinancialDeposit = (depositId) => {
     const deposit = deposits.find((item) => item.id === depositId);
-    if (deposit?.deposit_type === 'quick_loan_payment' && deposit.status === 'approved') return;
+    if (deposit?.status === 'approved') return;
 
     setSelectedFinancialDeposits((prev) => {
       const next = new Set(prev);
@@ -1600,7 +1614,7 @@ useEffect(() => {
     if (checked) {
       setSelectedFinancialDeposits(new Set(
         deposits
-          .filter((d) => !(d.deposit_type === 'quick_loan_payment' && d.status === 'approved'))
+          .filter((d) => d.status !== 'approved')
           .map((d) => d.id)
       ));
     } else {
@@ -2697,6 +2711,20 @@ return (
                            </SelectContent>
                         </Select>
                     </div>
+                    {depositType === 'savings' && targetMembershipType === 'premium' && (
+                      <div className="space-y-2">
+                        <Label>Months to save for</Label>
+                        <Select value={String(depositSavingsMonths)} onValueChange={(value) => setDepositSavingsMonths(Number(value))}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            {[1,2,3,4,5,6,7,8,9,10,11,12].map((months) => (
+                              <SelectItem key={months} value={String(months)}>{months} {months === 1 ? 'month' : 'months'}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <p className="text-xs text-[#5C665D]">Premium members can prepay savings for future months. Savings are applied automatically to active auto-loans first; any remainder is credited to savings.</p>
+                      </div>
+                    )}
                     <div className="space-y-2">
                       <Label>Amount (UGX)</Label>
                       <Input
@@ -3165,7 +3193,7 @@ return (
               <CardContent>
                 <div className="space-y-4">
                   {deposits.filter(d => depositMonthFilter === 'all' || d.month === depositMonthFilter).slice(0, 5).map((d) => {
-                    const canDelete = !(d.deposit_type === 'quick_loan_payment' && d.status === 'approved')
+                    const canDelete = d.status !== 'approved'
                       && (d.user_id === user?.id || isTreasurer);
                     return (
                     <div key={d.id} className="flex items-center justify-between py-3 border-b border-[#E8EBE8] last:border-0">
@@ -3271,6 +3299,20 @@ return (
                            </SelectContent>
                          </Select>
                       </div>
+                      {depositType === 'savings' && targetMembershipType === 'premium' && (
+                        <div className="space-y-2">
+                          <Label>Months to save for</Label>
+                          <Select value={String(depositSavingsMonths)} onValueChange={(value) => setDepositSavingsMonths(Number(value))}>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              {[1,2,3,4,5,6,7,8,9,10,11,12].map((months) => (
+                                <SelectItem key={months} value={String(months)}>{months} {months === 1 ? 'month' : 'months'}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <p className="text-xs text-[#5C665D]">Premium members can prepay savings for future months. Savings are applied automatically to active auto-loans first; any remainder is credited to savings.</p>
+                        </div>
+                      )}
                       <div className="space-y-2">
                         <Label>Amount (UGX)</Label>
                         <Input

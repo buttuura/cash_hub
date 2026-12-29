@@ -26,6 +26,9 @@ async def batch_delete_deposits(data: BatchOrderDelete, user: dict = Depends(req
         if not deposit:
             errors.append({"id": deposit_id, "error": "Deposit not found"})
             continue
+        if deposit.get("status") == "approved":
+            errors.append({"id": deposit_id, "error": "Approved deposits cannot be deleted"})
+            continue
         if deposit.get("status") == "approved" and deposit.get("deposit_type") in ["quick_loan_payment", "loan_payment", "interest_payment"]:
             errors.append({"id": deposit_id, "error": "Approved loan repayments cannot be deleted"})
             continue
@@ -108,6 +111,8 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
     )
     has_auto_arrears = False
     if premium_savings_rule:
+        if day_of_month > 20:
+            await check_and_create_auto_loan(target_user["id"])
         has_auto_arrears = await db.loans.find_one({
             "user_id": target_user["id"],
             "auto_created": True,
@@ -116,16 +121,19 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
         }) is not None
     
     if deposit_type == "savings":
-        if premium_savings_rule and day_of_month > 20 and not has_auto_arrears:
-            raise HTTPException(
-                status_code=400,
-                detail="Premium monthly savings are converted to an automatic loan after the 20th; submit a loan payment to clear it.",
-            )
+        savings_months = deposit.savings_months if premium_savings_rule else 1
+        if savings_months < 1 or savings_months > 12:
+            raise HTTPException(status_code=400, detail="Savings coverage must be between 1 and 12 months")
+        if not premium_savings_rule and savings_months != 1:
+            raise HTTPException(status_code=400, detail="Future-month savings are available for premium members only")
         minimum_required = (
             1 if premium_savings_rule and has_auto_arrears
-            else get_premium_savings_due(day_of_month, num_slots)
-            if premium_savings_rule
-            else 500
+            else (
+                get_premium_savings_due(day_of_month, num_slots)
+                + (55_000 * num_slots * (savings_months - 1))
+                if premium_savings_rule
+                else 500
+            )
         )
 
         if deposit.amount < minimum_required:
@@ -157,6 +165,7 @@ async def request_deposit(deposit: DepositRequest, user: dict = Depends(get_curr
         "description": deposit.description,
         "status": "pending",
         "month": today.strftime("%Y-%m"),
+        "savings_months": savings_months if deposit_type == "savings" else 1,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "approved_at": None,
         "approved_by": None
@@ -228,13 +237,16 @@ async def approve_deposit(approval: TransactionApproval, user: dict = Depends(re
 
 @api_router.delete("/deposits/{deposit_id}")
 async def delete_deposit(deposit_id: str, user: dict = Depends(get_current_user)):
-    """Delete a deposit. Members can delete own pending/rejected; Treasurer can delete any."""
+    """Delete a deposit. Members can delete own pending/rejected; Treasurer can delete approved deposits."""
     deposit = await db.deposits.find_one({"_id": ObjectId(deposit_id)})
     if not deposit:
         raise HTTPException(status_code=404, detail="Deposit not found")
     
     is_treasurer = user.get("role") in ["super_admin", "treasurer"]
     is_owner = deposit.get("user_id") == user["id"]
+
+    if deposit.get("status") == "approved":
+        raise HTTPException(status_code=400, detail="Approved deposits cannot be deleted")
     
     if not is_treasurer:
         if not is_owner:
